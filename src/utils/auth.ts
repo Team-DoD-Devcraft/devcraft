@@ -1,9 +1,34 @@
+export type UserRole = 'student' | 'mentor';
+export type MentorApplicationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface MentorApplication {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  contactNumber: string;
+  title: string;
+  skills: string[];
+  cvFileName: string;
+  cvFileSize: number;
+  status: MentorApplicationStatus;
+  verificationCode?: string;
+  rejectionReason?: string;
+  submittedAt: string;
+  reviewedAt?: string;
+}
+
 export interface DevCraftUser {
   firstName: string;
+  lastName?: string;
   fullName: string;
   initials: string;
   email: string;
+  contactNumber?: string;
   username: string;
+  role: UserRole;
+  title?: string;
+  skills?: string[];
 }
 
 export const DEFAULT_USER: DevCraftUser = {
@@ -12,9 +37,11 @@ export const DEFAULT_USER: DevCraftUser = {
   initials: 'KW',
   email: 'kaushalya@devcraft.io',
   username: 'kaushalya',
+  role: 'student',
 };
 
 const STORAGE_KEY = 'devcraft_user';
+const ACCOUNTS_KEY = 'devcraft_accounts';
 
 export function getStoredUser(): DevCraftUser {
   if (typeof window === 'undefined') return DEFAULT_USER;
@@ -56,7 +83,36 @@ export function clearStoredUser(): void {
   }
 }
 
-export function parseUserFromInput(input: string, explicitFullName?: string): DevCraftUser {
+export function registerAccount(user: DevCraftUser): DevCraftUser {
+  const saved = saveStoredUser(user);
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY);
+    const accounts: Record<string, DevCraftUser> = raw ? JSON.parse(raw) : {};
+    accounts[user.email.trim().toLowerCase()] = saved;
+    localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts));
+  } catch {
+    // fallback
+  }
+  return saved;
+}
+
+export function findRegisteredAccount(email: string): DevCraftUser | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(ACCOUNTS_KEY);
+    if (!raw) return null;
+    const accounts: Record<string, DevCraftUser> = JSON.parse(raw);
+    return accounts[email.trim().toLowerCase()] || null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseUserFromInput(
+  input: string,
+  explicitFullName?: string,
+  role: UserRole = 'student'
+): DevCraftUser {
   const clean = input.trim();
   const lower = clean.toLowerCase();
 
@@ -68,6 +124,7 @@ export function parseUserFromInput(input: string, explicitFullName?: string): De
       initials: 'KW',
       email: clean.includes('@') ? clean : 'inusha@devcraft.io',
       username: 'kaushalya',
+      role,
     };
   }
 
@@ -76,7 +133,6 @@ export function parseUserFromInput(input: string, explicitFullName?: string): De
     const trimmed = explicitFullName.trim();
     const parts = trimmed.split(/\s+/);
     const firstName = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
-    const lastName = parts.length > 1 ? parts[parts.length - 1].charAt(0).toUpperCase() + parts[parts.length - 1].slice(1) : '';
     const initials = parts.length > 1 ? (parts[0][0] + parts[parts.length - 1][0]).toUpperCase() : parts[0].slice(0, 2).toUpperCase();
     return {
       firstName,
@@ -84,6 +140,7 @@ export function parseUserFromInput(input: string, explicitFullName?: string): De
       initials,
       email: clean.includes('@') ? clean : `${firstName.toLowerCase()}@devcraft.io`,
       username: firstName.toLowerCase(),
+      role,
     };
   }
 
@@ -101,6 +158,7 @@ export function parseUserFromInput(input: string, explicitFullName?: string): De
       initials,
       email: clean,
       username: local.toLowerCase(),
+      role,
     };
   }
 
@@ -112,5 +170,117 @@ export function parseUserFromInput(input: string, explicitFullName?: string): De
     initials: firstName.slice(0, 2).toUpperCase(),
     email: `${clean.toLowerCase()}@devcraft.io`,
     username: clean.toLowerCase(),
+    role,
   };
+}
+
+const MENTOR_APPS_KEY = 'devcraft_mentor_applications';
+
+export function getMentorApplications(): MentorApplication[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(MENTOR_APPS_KEY);
+    return raw ? (JSON.parse(raw) as MentorApplication[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveMentorApplications(apps: MentorApplication[]): void {
+  try {
+    localStorage.setItem(MENTOR_APPS_KEY, JSON.stringify(apps));
+  } catch {
+    // fallback
+  }
+}
+
+export function submitMentorApplication(
+  input: Omit<MentorApplication, 'id' | 'status' | 'submittedAt'>
+): MentorApplication {
+  const apps = getMentorApplications();
+  const normalizedEmail = input.email.trim().toLowerCase();
+  const nextApp: MentorApplication = {
+    ...input,
+    email: normalizedEmail,
+    id: `app_${Date.now()}`,
+    status: 'pending',
+    submittedAt: new Date().toISOString(),
+  };
+  const filtered = apps.filter((a) => a.email.toLowerCase() !== normalizedEmail);
+  saveMentorApplications([nextApp, ...filtered]);
+  return nextApp;
+}
+
+export function findMentorApplicationByEmail(email: string): MentorApplication | null {
+  const normalized = email.trim().toLowerCase();
+  return getMentorApplications().find((a) => a.email.toLowerCase() === normalized) || null;
+}
+
+export function approveMentorApplication(id: string): MentorApplication | null {
+  const apps = getMentorApplications();
+  const code = `DC-${Math.floor(100000 + Math.random() * 900000)}`;
+  let updatedApp: MentorApplication | null = null;
+  const nextApps = apps.map((app) => {
+    if (app.id !== id) return app;
+    updatedApp = {
+      ...app,
+      status: 'approved',
+      verificationCode: code,
+      rejectionReason: undefined,
+      reviewedAt: new Date().toISOString(),
+    };
+    return updatedApp;
+  });
+  saveMentorApplications(nextApps);
+  return updatedApp;
+}
+
+export function rejectMentorApplication(id: string, reason?: string): MentorApplication | null {
+  const apps = getMentorApplications();
+  let updatedApp: MentorApplication | null = null;
+  const nextApps = apps.map((app) => {
+    if (app.id !== id) return app;
+    updatedApp = {
+      ...app,
+      status: 'rejected',
+      verificationCode: undefined,
+      rejectionReason: reason?.trim() || 'Qualifications did not meet mentor requirements.',
+      reviewedAt: new Date().toISOString(),
+    };
+    return updatedApp;
+  });
+  saveMentorApplications(nextApps);
+  return updatedApp;
+}
+
+export function verifyMentorCode(
+  email: string,
+  code: string
+): { valid: boolean; application?: MentorApplication; error?: string } {
+  const app = findMentorApplicationByEmail(email);
+  if (!app) {
+    return {
+      valid: false,
+      error: 'No mentor CV application found for this email. Please submit your CV first.',
+    };
+  }
+  if (app.status === 'pending') {
+    return {
+      valid: false,
+      error: 'Your CV is still under admin review. Please wait for the approval email.',
+    };
+  }
+  if (app.status === 'rejected') {
+    return {
+      valid: false,
+      error: app.rejectionReason || 'Your mentor application was not approved.',
+    };
+  }
+  if (app.verificationCode?.trim().toUpperCase() !== code.trim().toUpperCase()) {
+    return {
+      valid: false,
+      error: 'Invalid verification code. Please check the code sent to your email.',
+    };
+  }
+  return { valid: true, application: app };
 }
