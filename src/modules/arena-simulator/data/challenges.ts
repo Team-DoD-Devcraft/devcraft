@@ -1,6 +1,18 @@
 import type { Challenge } from '../types/arena';
 
-export const challenges: Challenge[] = [
+type ChallengeFixture = Omit<
+  Challenge,
+  'timeLimitSeconds' | 'starterFiles' | 'editablePaths' | 'terminalLogs' | 'browserLogs'
+> & {
+  failure: {
+    message: string;
+    expectedLabel: string;
+    expectedValue: string;
+    actualValue: string;
+  };
+};
+
+export const challenges: ChallengeFixture[] = [
 {
   id: 'react-counter-bug',
   title: 'React Counter Bug',
@@ -32,10 +44,6 @@ export default function Counter() {
 }
 `,
   bugLine: 'setCount(count + 1);',
-  requiredPatterns: [
-  'setCount\\(\\s*count\\s*\\+\\s*2\\s*\\)|setCount\\(\\s*\\(?\\s*\\w+\\s*\\)?\\s*=>\\s*\\w+\\s*\\+\\s*2\\s*\\)|setCount\\(\\s*\\(?\\s*\\w+\\s*\\)?\\s*=>\\s*\\w+\\s*\\+\\s*1\\s*\\)[\\s\\S]*setCount\\(\\s*\\(?\\s*\\w+\\s*\\)?\\s*=>\\s*\\w+\\s*\\+\\s*1\\s*\\)'],
-
-  forbiddenPatterns: ['setCount\\(\\s*count\\s*\\+\\s*1\\s*\\)'],
   hint: 'Think about how React batches state updates. Both calls read the same `count` value from this render.',
   failure: {
     message: 'The counter still increases by 1 instead of 2.',
@@ -75,8 +83,6 @@ export default function Greeting({ name }) {
 }
 `,
   bugLine: '}, []);',
-  requiredPatterns: ['\\}\\s*,\\s*\\[\\s*name\\s*\\]\\s*\\)'],
-  forbiddenPatterns: [],
   hint: 'An empty dependency array means the effect runs once. Which value from props does the effect read?',
   failure: {
     message: 'The greeting still shows the first name after the prop changes.',
@@ -113,8 +119,6 @@ export default function Greeting({ name }) {
 export default getUserName;
 `,
   bugLine: 'return data.user.name;',
-  requiredPatterns: ['res\\.ok|res\\.status', 'throw|catch'],
-  forbiddenPatterns: [],
   hint: 'fetch only rejects on network failure. Check `res.ok` before reading the body, and throw a clear error.',
   failure: {
     message: 'The app still crashes when the API returns a 404.',

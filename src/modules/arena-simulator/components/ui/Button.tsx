@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRightIcon } from 'lucide-react';
 
 type Variant = 'primary' | 'outline' | 'neutral';
-type Size = 'md' | 'lg';
+type Size = 'sm' | 'md' | 'lg';
 
 interface ButtonProps {
   children: React.ReactNode;
@@ -25,6 +25,7 @@ const variants: Record<Variant, string> = {
 };
 
 const sizes: Record<Size, string> = {
+  sm: 'h-9 px-3.5 text-xs',
   md: 'h-11 px-5 text-sm',
   lg: 'h-12 px-6 text-[15px]'
 };

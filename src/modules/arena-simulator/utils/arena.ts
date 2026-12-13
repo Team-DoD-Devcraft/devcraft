@@ -1,5 +1,3 @@
-import type { Challenge } from '../types/arena';
-
 export const MAX_LIVES = 3;
 export const XP_PER_LEVEL = 500;
 
@@ -25,10 +23,4 @@ export function levelInfo(xp: number) {
     remaining: XP_PER_LEVEL - into,
     percent: Math.round(into / XP_PER_LEVEL * 100)
   };
-}
-
-export function validateFix(challenge: Challenge, code: string): boolean {
-  const passesRequired = challenge.requiredPatterns.every((p) => new RegExp(p).test(code));
-  const hitsForbidden = challenge.forbiddenPatterns.some((p) => new RegExp(p).test(code));
-  return passesRequired && !hitsForbidden;
 }
