@@ -1,50 +1,720 @@
-import { useEffect, useReducer, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { getStoredUser } from '../../../utils/auth';
-import { challenges } from '../data/challenges';
-import { arenaReducer, initialState } from '../utils/session';
+import {
+  ArenaApiError,
+  arenaApi,
+  mapChallengeDetail,
+  mapChallengeListItem,
+} from '../services/arenaApi';
+import { connectArenaSessionSocket } from '../services/arenaSocket';
+import { getArenaAccessToken } from '../services/authToken';
+import type {
+  Attempt,
+  AttemptStatus,
+  Challenge,
+  CompletedRun,
+  LeaderboardPeriod,
+  Profile,
+  SessionAttemptDTO,
+  SessionDTO,
+  XpAwardBreakdownDTO,
+} from '../types/arena';
+import { levelInfo } from '../utils/arena';
 import { ArenaContext, type ArenaContextValue } from './ArenaContext';
 
+const PERIOD_LABELS: Record<LeaderboardPeriod['id'], string> = {
+  global: 'Global',
+  daily: 'Daily',
+  weekly: 'Weekly',
+  monthly: 'Monthly',
+};
+
+function mapBackendSessionStatus(status: SessionDTO['status'], hasFailedAttempt: boolean): AttemptStatus {
+  switch (status) {
+    case 'active':
+      return hasFailedAttempt ? 'incorrect' : 'running';
+    case 'pending_evaluation':
+      return 'pending';
+    case 'completed':
+      return 'completed';
+    case 'no_lives':
+      return 'no-lives';
+    case 'expired':
+      return 'expired';
+    case 'surrendered':
+      return 'surrendered';
+  }
+}
+
+function buildFilesMap(
+  session: SessionDTO,
+  challenge?: Challenge,
+): { filesByPath: Record<string, string>; activeFilePath: string } {
+  const filesByPath: Record<string, string> = {};
+  if (challenge) {
+    for (const file of challenge.starterFiles) {
+      filesByPath[file.path] = file.content;
+    }
+  }
+  for (const file of session.currentFiles) {
+    filesByPath[file.path] = file.content;
+  }
+  const activeFilePath =
+    challenge?.editablePaths[0] ??
+    session.currentFiles[0]?.path ??
+    Object.keys(filesByPath)[0] ??
+    'index.js';
+  return { filesByPath, activeFilePath };
+}
+
+function toFriendlyError(err: unknown): string {
+  if (err instanceof ArenaApiError) {
+    if (err.code === 'unauthorized') return 'Authentication required. Sign in with a central DevCraft JWT to continue.';
+    if (err.code === 'forbidden') return 'Your current account does not have permission for this Arena action.';
+    if (err.code === 'rate_limited') {
+      return err.retryAfterSeconds
+        ? `Too many requests. Retry in ${err.retryAfterSeconds}s.`
+        : 'Too many requests. Please wait a moment.';
+    }
+    return err.message;
+  }
+  return err instanceof Error ? err.message : 'Unexpected backend communication error.';
+}
+
 export function ArenaProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(arenaReducer, initialState);
   const [user, setUser] = useState(getStoredUser);
+  const [authToken, setAuthToken] = useState<string | null>(() => getArenaAccessToken());
+  const [hydrating, setHydrating] = useState<boolean>(() => Boolean(getArenaAccessToken()));
+  const [authSubject, setAuthSubject] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [challenges, setChallenges] = useState<Challenge[]>([]);
+  const [challengeCache, setChallengeCache] = useState<Record<string, Challenge>>({});
+  const [challengesLoading, setChallengesLoading] = useState(false);
+  const [challengesError, setChallengesError] = useState<string | null>(null);
+
+  const [attempt, setAttempt] = useState<Attempt | null>(null);
+  const [lastAttempt, setLastAttempt] = useState<SessionAttemptDTO | null>(null);
+  const [lastRun, setLastRun] = useState<CompletedRun | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
+
+  const [completedIds, setCompletedIds] = useState<string[]>([]);
+  const [progressState, setProgressState] = useState({
+    totalXp: 0,
+    arenaXp: 0,
+    dailyXp: 0,
+    weeklyXp: 0,
+    monthlyXp: 0,
+    solved: 0,
+    rank: null as number | null,
+    activeBadgeCount: 0,
+    streakMilestones: [] as number[],
+  });
+  const [xpHistory, setXpHistory] = useState<ArenaContextValue['xpHistory']>([]);
+  const [badges, setBadges] = useState<ArenaContextValue['badges']>([]);
+
+  const authSubjectRef = useRef<string | null>(null);
+  authSubjectRef.current = authSubject;
+  const attemptRef = useRef<Attempt | null>(null);
+  attemptRef.current = attempt;
+  const challengeCacheRef = useRef<Record<string, Challenge>>({});
+  challengeCacheRef.current = challengeCache;
+
   useEffect(() => {
     const syncUser = () => setUser(getStoredUser());
+    const syncToken = () => setAuthToken(getArenaAccessToken());
     window.addEventListener('storage', syncUser);
+    window.addEventListener('storage', syncToken);
     window.addEventListener('devcraft_user_changed', syncUser);
+    window.addEventListener('devcraft_auth_token_changed', syncToken);
     return () => {
       window.removeEventListener('storage', syncUser);
+      window.removeEventListener('storage', syncToken);
       window.removeEventListener('devcraft_user_changed', syncUser);
+      window.removeEventListener('devcraft_auth_token_changed', syncToken);
     };
   }, []);
 
-  const { attempt, completedIds } = state;
-  const deadline = attempt?.status === 'running' || attempt?.status === 'incorrect' ? attempt.deadline : null;
-  useEffect(() => {
-    if (deadline === null) return;
-    const expire = () => dispatch({ type: 'expire', now: Date.now() });
-    const timer = window.setTimeout(expire, Math.max(0, deadline - Date.now()));
-    window.addEventListener('focus', expire);
-    document.addEventListener('visibilitychange', expire);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('focus', expire);
-      document.removeEventListener('visibilitychange', expire);
-    };
-  }, [deadline]);
+  const syncServerClock = useCallback((serverTimeIso?: string) => {
+    if (!serverTimeIso) return;
+    const parsed = Date.parse(serverTimeIso);
+    if (!Number.isNaN(parsed)) {
+      setServerClockOffsetMs(parsed - Date.now());
+    }
+  }, []);
 
-  const earned = challenges.reduce((sum, challenge) => sum + (completedIds.includes(challenge.id) ? challenge.xp : 0), 0);
-  const profile = { ...user, totalXp: 1250 + earned, arenaXp: 850 + earned,
-    solved: 12 + completedIds.length, rank: Math.max(1, 17 - completedIds.length) };
-  const value: ArenaContextValue = {
-    ...state, profile,
-    startAttempt: challengeId => dispatch({ type: 'start', challengeId, now: Date.now() }),
-    updateCode: code => dispatch({ type: 'edit', code }),
-    resetCode: () => {
-      const challenge = challenges.find(item => item.id === attempt?.challengeId);
-      if (challenge) dispatch({ type: 'edit', code: challenge.code });
+  const applySessionPayload = useCallback(
+    (
+      session: SessionDTO,
+      serverTime: string | undefined,
+      attempts: SessionAttemptDTO[],
+      backendChallenge?: import('../services/arenaApi').BackendChallengeDetail,
+      preserveUserEdits = false,
+      forceStatus?: AttemptStatus,
+    ) => {
+      syncServerClock(serverTime);
+      let mappedChallenge: Challenge | undefined = challengeCacheRef.current[session.challengeSlug];
+      if (backendChallenge) {
+        const nextChallenge = mapChallengeDetail(backendChallenge);
+        mappedChallenge = nextChallenge;
+        setChallengeCache(prev => ({ ...prev, [nextChallenge.id]: nextChallenge }));
+        setChallenges(prev => prev.map(item => (item.id === nextChallenge.id ? nextChallenge : item)));
+      }
+
+      const latestAttempt = attempts.length > 0 ? attempts[attempts.length - 1] : null;
+      if (latestAttempt) setLastAttempt(latestAttempt);
+
+      const { filesByPath: serverFiles, activeFilePath } = buildFilesMap(session, mappedChallenge);
+      const prevAttempt = attemptRef.current;
+      const usePrevFiles =
+        preserveUserEdits &&
+        prevAttempt &&
+        prevAttempt.sessionId === session.id &&
+        Object.keys(prevAttempt.filesByPath).length > 0;
+
+      const filesByPath = usePrevFiles ? prevAttempt.filesByPath : serverFiles;
+      const chosenPath = usePrevFiles ? prevAttempt.activeFilePath : activeFilePath;
+      const failedRecently = Boolean(
+        latestAttempt &&
+          latestAttempt.evaluationStatus !== 'passed' &&
+          latestAttempt.evaluationStatus !== 'pending' &&
+          latestAttempt.evaluationStatus !== 'infra_error',
+      );
+      const status = forceStatus ?? mapBackendSessionStatus(session.status, failedRecently);
+
+      const nextAttempt: Attempt = {
+        sessionId: session.id,
+        challengeId: session.challengeSlug,
+        livesLeft: session.livesRemaining,
+        startedAt: Date.parse(session.startedAt),
+        deadline: Date.parse(session.deadlineAt),
+        code: filesByPath[chosenPath] ?? '',
+        filesByPath,
+        activeFilePath: chosenPath,
+        status,
+        stateVersion: session.stateVersion,
+        feedback: latestAttempt?.feedback ?? null,
+      };
+      attemptRef.current = nextAttempt;
+      setAttempt(nextAttempt);
+      return nextAttempt;
     },
-    submitFix: () => dispatch({ type: 'submit', now: Date.now() }),
-    resumeAttempt: () => dispatch({ type: 'resume', now: Date.now() })
+    [syncServerClock],
+  );
+
+  const refreshCatalog = useCallback(async () => {
+    if (!authToken) {
+      setChallenges([]);
+      setChallengesError(null);
+      return;
+    }
+    setChallengesLoading(true);
+    setChallengesError(null);
+    try {
+      const response = await arenaApi.listChallenges({ limit: 100 });
+      const mapped = response.items.map(item => {
+        const cached = challengeCacheRef.current[item.slug];
+        return cached && cached.revisionId === item.revisionId ? cached : mapChallengeListItem(item);
+      });
+      setChallenges(mapped);
+    } catch (err) {
+      setChallengesError(toFriendlyError(err));
+    } finally {
+      setChallengesLoading(false);
+    }
+  }, [authToken]);
+
+  const loadChallengeDetail = useCallback(
+    async (slug: string): Promise<Challenge | undefined> => {
+      const cached = challengeCacheRef.current[slug];
+      if (cached && cached.starterFiles.length > 0) return cached;
+      if (!authToken) return undefined;
+      try {
+        const detail = await arenaApi.getChallenge(slug);
+        const mapped = mapChallengeDetail(detail);
+        setChallengeCache(prev => ({ ...prev, [slug]: mapped }));
+        setChallenges(prev => {
+          const exists = prev.some(c => c.id === slug);
+          return exists ? prev.map(c => (c.id === slug ? mapped : c)) : [...prev, mapped];
+        });
+        return mapped;
+      } catch (err) {
+        setActionError(toFriendlyError(err));
+        return undefined;
+      }
+    },
+    [authToken],
+  );
+
+  const refreshProgress = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      const [prog, hist, badgeRes, globalBoard] = await Promise.all([
+        arenaApi.getMyProgress(),
+        arenaApi.getMyXpHistory(25),
+        arenaApi.getMyBadges(),
+        arenaApi.getLeaderboard('global', 1).catch(() => null),
+      ]);
+      setCompletedIds(prog.solvedSlugs);
+      setProgressState({
+        totalXp: prog.totalXp,
+        arenaXp: prog.arenaXp,
+        dailyXp: prog.dailyXp,
+        weeklyXp: prog.weeklyXp,
+        monthlyXp: prog.monthlyXp,
+        solved: prog.solved,
+        rank: globalBoard?.you?.rank ?? null,
+        activeBadgeCount: prog.activeBadgeCount,
+        streakMilestones: prog.streakMilestones,
+      });
+      setXpHistory(hist.items);
+      setBadges(badgeRes.badges);
+    } catch (err) {
+      if (err instanceof ArenaApiError && err.code === 'unauthorized') {
+        setAuthError(toFriendlyError(err));
+      }
+    }
+  }, [authToken]);
+
+  // Initial authenticated hydration + active session recovery on mount/token change.
+  useEffect(() => {
+    if (!authToken) {
+      setHydrating(false);
+      setAuthSubject(null);
+      setAuthError(null);
+      setAttempt(null);
+      setLastRun(null);
+      setLastAttempt(null);
+      setCompletedIds([]);
+      setXpHistory([]);
+      setBadges([]);
+      setProgressState({
+        totalXp: 0,
+        arenaXp: 0,
+        dailyXp: 0,
+        weeklyXp: 0,
+        monthlyXp: 0,
+        solved: 0,
+        rank: null,
+        activeBadgeCount: 0,
+        streakMilestones: [],
+      });
+      return;
+    }
+
+    let cancelled = false;
+    setHydrating(true);
+    async function hydrate() {
+      try {
+        try {
+          const me = await arenaApi.getAuthMe();
+          if (cancelled) return;
+          if (authSubjectRef.current && authSubjectRef.current !== me.subject) {
+            setAttempt(null);
+            setLastRun(null);
+            setLastAttempt(null);
+          }
+          setAuthSubject(me.subject);
+          setAuthError(null);
+        } catch (err) {
+          if (cancelled) return;
+          setAuthSubject(null);
+          setAuthError(toFriendlyError(err));
+          return;
+        }
+
+        await Promise.all([refreshCatalog(), refreshProgress()]);
+
+        try {
+          const active = await arenaApi.getActiveSession();
+          if (!cancelled) {
+            applySessionPayload(active, active.serverTime, active.attempts, active.challenge, false);
+          }
+        } catch (err) {
+          if (err instanceof ArenaApiError && err.code === 'not_found') {
+            // No active session — normal idle state.
+          }
+        }
+      } finally {
+        if (!cancelled) setHydrating(false);
+      }
+    }
+    void hydrate();
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, refreshCatalog, refreshProgress, applySessionPayload]);
+
+  // Socket.IO connection for the active/pending session room.
+  const activeSessionId = attempt?.sessionId ?? null;
+  const sessionIsLive =
+    attempt?.status === 'running' || attempt?.status === 'pending' || attempt?.status === 'incorrect';
+
+  useEffect(() => {
+    if (!authToken || !activeSessionId || !sessionIsLive) return;
+
+    const conn = connectArenaSessionSocket(activeSessionId, {
+      onSessionUpdated: envelope => {
+        syncServerClock(envelope.serverTime);
+        const nextStatus = envelope.status as SessionDTO['status'] | undefined;
+        const nextLives = typeof envelope.livesRemaining === 'number' ? envelope.livesRemaining : undefined;
+        setAttempt(prev => {
+          if (!prev || prev.sessionId !== envelope.sessionId) return prev;
+          if (envelope.version < prev.stateVersion) return prev;
+          const mappedStatus = nextStatus
+            ? mapBackendSessionStatus(nextStatus, prev.status === 'incorrect')
+            : prev.status;
+          return {
+            ...prev,
+            livesLeft: nextLives ?? prev.livesLeft,
+            status: mappedStatus,
+            stateVersion: envelope.version,
+          };
+        });
+      },
+      onAttemptEvaluated: envelope => {
+        syncServerClock(envelope.serverTime);
+        setLastAttempt(prev => ({
+          id: String(envelope.attemptId ?? prev?.id ?? ''),
+          sessionId: envelope.sessionId,
+          attemptNo: typeof envelope.attemptNo === 'number' ? envelope.attemptNo : (prev?.attemptNo ?? 1),
+          submittedAt: envelope.serverTime,
+          receiptRemainingSeconds: prev?.receiptRemainingSeconds ?? 0,
+          receiptLivesRemaining: prev?.receiptLivesRemaining ?? 3,
+          evaluationStatus: (envelope.verdict as SessionAttemptDTO['evaluationStatus']) ?? 'infra_error',
+          feedback: {
+            summary: String(envelope.summary ?? ''),
+            passedTests: typeof envelope.passedTests === 'number' ? envelope.passedTests : 0,
+            totalTests: typeof envelope.totalTests === 'number' ? envelope.totalTests : 0,
+            failedTests: Array.isArray(envelope.failedTests) ? envelope.failedTests : [],
+            diagnostics: prev?.feedback?.diagnostics ?? { terminalLogs: [], browserLogs: [], compilerErrors: [] },
+          },
+          executionTimeMs: prev?.executionTimeMs ?? null,
+          queueTimeMs: prev?.queueTimeMs ?? null,
+          memoryBytes: prev?.memoryBytes ?? null,
+        }));
+      },
+      onDiagnosticsAvailable: envelope => {
+        const diag = {
+          terminalLogs: Array.isArray(envelope.terminalLogs) ? envelope.terminalLogs.map(String) : [],
+          browserLogs: Array.isArray(envelope.browserLogs) ? envelope.browserLogs.map(String) : [],
+          compilerErrors: Array.isArray(envelope.compilerErrors) ? envelope.compilerErrors.map(String) : [],
+        };
+        setAttempt(prev =>
+          prev && prev.sessionId === envelope.sessionId
+            ? {
+                ...prev,
+                feedback: {
+                  summary: prev.feedback?.summary ?? '',
+                  passedTests: prev.feedback?.passedTests ?? 0,
+                  totalTests: prev.feedback?.totalTests ?? 0,
+                  failedTests: prev.feedback?.failedTests ?? [],
+                  diagnostics: diag,
+                },
+              }
+            : prev,
+        );
+      },
+      onXpAwarded: envelope => {
+        const current = attemptRef.current;
+        if (!current || current.sessionId !== envelope.sessionId) return;
+        const awardAmount = typeof envelope.amount === 'number' ? envelope.amount : 0;
+        setLastRun({
+          challengeId: current.challengeId,
+          xpEarned: awardAmount,
+          baseXP: typeof envelope.baseXP === 'number' ? envelope.baseXP : undefined,
+          timeBonus: typeof envelope.timeBonus === 'number' ? envelope.timeBonus : undefined,
+          livesBonus: typeof envelope.livesBonus === 'number' ? envelope.livesBonus : undefined,
+          timeTakenMs: Math.max(0, Date.parse(envelope.serverTime) - current.startedAt),
+          livesLeft: current.livesLeft,
+          newlyGrantedBadges: Array.isArray(envelope.newlyGrantedBadges)
+            ? envelope.newlyGrantedBadges.map(String)
+            : undefined,
+        });
+        void refreshProgress();
+      },
+      onReconnect: async reconnectedSessionId => {
+        try {
+          const fresh = await arenaApi.getSession(reconnectedSessionId);
+          applySessionPayload(fresh, fresh.serverTime, fresh.attempts, fresh.challenge, true);
+          await refreshProgress();
+        } catch {
+          // ignore transient refresh failure
+        }
+      },
+      onAuthExpired: () => {
+        setAuthError('Your authentication session expired. Please sign in again.');
+      },
+    });
+
+    return () => {
+      conn.disconnect();
+    };
+  }, [authToken, activeSessionId, sessionIsLive, syncServerClock, applySessionPayload, refreshProgress]);
+
+  // Server-authoritative deadline expiry sync (verifies with backend instead of inventing local outcomes).
+  const activeDeadline =
+    attempt && (attempt.status === 'running' || attempt.status === 'incorrect') ? attempt.deadline : null;
+
+  useEffect(() => {
+    if (!activeDeadline || !attemptRef.current) return;
+    const targetSessionId = attemptRef.current.sessionId;
+    const msLeft = Math.max(50, activeDeadline - (Date.now() + serverClockOffsetMs) + 150);
+    const timer = window.setTimeout(async () => {
+      try {
+        const latest = await arenaApi.getSession(targetSessionId);
+        applySessionPayload(latest, latest.serverTime, latest.attempts, latest.challenge, true);
+      } catch {
+        // ignore if session already closed
+      }
+    }, msLeft);
+    return () => window.clearTimeout(timer);
+  }, [activeDeadline, serverClockOffsetMs, applySessionPayload]);
+
+  const startAttempt = useCallback(
+    async (challengeSlug: string): Promise<Attempt | null> => {
+      setActionError(null);
+      try {
+        const started = await arenaApi.startSession(challengeSlug);
+        const created = applySessionPayload(started, started.serverTime, [], started.challenge, false, 'running');
+        setLastRun(null);
+        setLastAttempt(null);
+        return created;
+      } catch (err) {
+        if (err instanceof ArenaApiError && err.code === 'conflict') {
+          try {
+            const active = await arenaApi.getActiveSession();
+            if (active.challengeSlug === challengeSlug) {
+              return applySessionPayload(active, active.serverTime, active.attempts, active.challenge, false);
+            }
+          } catch {
+            // fall through to display conflict message
+          }
+        }
+        setActionError(toFriendlyError(err));
+        return null;
+      }
+    },
+    [applySessionPayload],
+  );
+
+  const updateCode = useCallback((code: string, filePath?: string) => {
+    setAttempt(prev => {
+      if (!prev || prev.status !== 'running') return prev;
+      const targetPath = filePath ?? prev.activeFilePath;
+      return {
+        ...prev,
+        code: targetPath === prev.activeFilePath ? code : prev.code,
+        filesByPath: { ...prev.filesByPath, [targetPath]: code },
+      };
+    });
+  }, []);
+
+  const setActiveFilePath = useCallback((filePath: string) => {
+    setAttempt(prev => {
+      if (!prev || !Object.prototype.hasOwnProperty.call(prev.filesByPath, filePath)) return prev;
+      return {
+        ...prev,
+        activeFilePath: filePath,
+        code: prev.filesByPath[filePath] ?? '',
+      };
+    });
+  }, []);
+
+  const resetCode = useCallback(() => {
+    setAttempt(prev => {
+      if (!prev || prev.status !== 'running') return prev;
+      const challenge = challengeCacheRef.current[prev.challengeId];
+      if (!challenge) return prev;
+      const starter = challenge.starterFiles.find(f => f.path === prev.activeFilePath);
+      if (!starter) return prev;
+      return {
+        ...prev,
+        code: starter.content,
+        filesByPath: { ...prev.filesByPath, [prev.activeFilePath]: starter.content },
+      };
+    });
+  }, []);
+
+  const submitFix = useCallback(async () => {
+    const current = attemptRef.current;
+    if (!current || current.status !== 'running' || submitting) return;
+    setActionError(null);
+    setSubmitting(true);
+    setAttempt(prev => (prev ? { ...prev, status: 'pending' } : prev));
+
+    const challenge = challengeCacheRef.current[current.challengeId];
+    const editablePaths = challenge?.editablePaths.length
+      ? challenge.editablePaths
+      : Object.keys(current.filesByPath);
+    const files = editablePaths.map(path => ({
+      path,
+      content: current.filesByPath[path] ?? '',
+    }));
+
+    const idempotencyKey =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `sub-${current.sessionId}-${current.stateVersion}-${Date.now()}`;
+
+    try {
+      const result = await arenaApi.submitAttempt(current.sessionId, files, idempotencyKey);
+      syncServerClock(result.serverTime);
+      setLastAttempt(result.attempt);
+
+      const isFailedSubmission =
+        result.attempt.evaluationStatus !== 'passed' &&
+        result.attempt.evaluationStatus !== 'pending' &&
+        result.attempt.evaluationStatus !== 'infra_error';
+
+      if (result.attempt.evaluationStatus === 'infra_error') {
+        setActionError(result.attempt.feedback?.summary ?? 'Evaluator unavailable; no heart deducted.');
+      }
+
+      const nextStatus = mapBackendSessionStatus(result.session.status, isFailedSubmission);
+      setAttempt(prev =>
+        prev && prev.sessionId === result.session.id
+          ? {
+              ...prev,
+              livesLeft: result.session.livesRemaining,
+              status: nextStatus,
+              stateVersion: result.session.stateVersion,
+              feedback: result.attempt.feedback,
+            }
+          : prev,
+      );
+
+      if (result.session.status === 'completed') {
+        const award: XpAwardBreakdownDTO | undefined = result.xpAward;
+        setLastRun({
+          challengeId: result.session.challengeSlug,
+          xpEarned: award?.amount ?? result.session.xpAwarded,
+          baseXP: award?.baseXP,
+          timeBonus: award?.timeBonus,
+          livesBonus: award?.livesBonus,
+          timeTakenMs: Math.max(0, Date.parse(result.attempt.submittedAt) - Date.parse(result.session.startedAt)),
+          livesLeft: result.session.livesRemaining,
+          newlyGrantedBadges: award?.newlyGrantedBadges,
+        });
+        await refreshProgress();
+      }
+    } catch (err) {
+      setActionError(toFriendlyError(err));
+      try {
+        const fresh = await arenaApi.getSession(current.sessionId);
+        applySessionPayload(fresh, fresh.serverTime, fresh.attempts, fresh.challenge, true);
+      } catch {
+        setAttempt(prev => (prev && prev.status === 'pending' ? { ...prev, status: 'running' } : prev));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }, [submitting, syncServerClock, refreshProgress, applySessionPayload]);
+
+  const surrenderAttempt = useCallback(async () => {
+    const current = attemptRef.current;
+    if (!current || submitting) return;
+    setActionError(null);
+    try {
+      const updated = await arenaApi.surrenderSession(current.sessionId);
+      syncServerClock(updated.serverTime);
+      setAttempt(prev =>
+        prev && prev.sessionId === updated.id
+          ? {
+              ...prev,
+              status: mapBackendSessionStatus(updated.status, false),
+              stateVersion: updated.stateVersion,
+            }
+          : prev,
+      );
+    } catch (err) {
+      setActionError(toFriendlyError(err));
+    }
+  }, [submitting, syncServerClock]);
+
+  const resumeAttempt = useCallback(async () => {
+    const current = attemptRef.current;
+    if (!current) return;
+    setActionError(null);
+    try {
+      const fresh = await arenaApi.getSession(current.sessionId);
+      const forcedStatus: AttemptStatus | undefined = fresh.status === 'active' ? 'running' : undefined;
+      applySessionPayload(fresh, fresh.serverTime, fresh.attempts, fresh.challenge, true, forcedStatus);
+    } catch (err) {
+      setActionError(toFriendlyError(err));
+    }
+  }, [applySessionPayload]);
+
+  const loadLeaderboard = useCallback(
+    async (period: LeaderboardPeriod['id'], limit = 100): Promise<LeaderboardPeriod> => {
+      const res = await arenaApi.getLeaderboard(period, limit);
+      return {
+        id: period,
+        label: PERIOD_LABELS[period],
+        learners: res.entries.map(entry => ({
+          rank: entry.rank,
+          userId: entry.userId,
+          name: entry.displayName || entry.userId,
+          level: levelInfo(entry.xp).level,
+          xp: entry.xp,
+        })),
+        you: res.you ? { rank: res.you.rank, xp: res.you.xp } : null,
+        totalEligible: res.totalEligible,
+        stale: res.stale,
+        asOf: res.asOf,
+      };
+    },
+    [],
+  );
+
+  const profile: Profile = {
+    firstName: user.firstName,
+    fullName: user.fullName,
+    initials: user.initials,
+    subject: authSubject,
+    totalXp: progressState.totalXp,
+    arenaXp: progressState.arenaXp,
+    dailyXp: progressState.dailyXp,
+    weeklyXp: progressState.weeklyXp,
+    monthlyXp: progressState.monthlyXp,
+    solved: progressState.solved,
+    rank: progressState.rank,
+    activeBadgeCount: progressState.activeBadgeCount,
+    streakMilestones: progressState.streakMilestones,
   };
+
+  const value: ArenaContextValue = {
+    hydrating,
+    challenges,
+    challengesLoading,
+    challengesError,
+    authRequired: !authToken || Boolean(authError),
+    authError,
+    attempt,
+    lastRun,
+    lastAttempt,
+    completedIds,
+    profile,
+    xpHistory,
+    badges,
+    submitting,
+    actionError,
+    serverClockOffsetMs,
+    clearActionError: () => setActionError(null),
+    refreshCatalog,
+    loadChallengeDetail,
+    refreshProgress,
+    loadLeaderboard,
+    startAttempt,
+    updateCode,
+    setActiveFilePath,
+    resetCode,
+    submitFix,
+    surrenderAttempt,
+    resumeAttempt,
+  };
+
   return <ArenaContext.Provider value={value}>{children}</ArenaContext.Provider>;
 }

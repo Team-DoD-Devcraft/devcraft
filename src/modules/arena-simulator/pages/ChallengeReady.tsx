@@ -1,36 +1,55 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { ClockIcon, HeartIcon, StarIcon } from 'lucide-react';
 import { useArena } from '../hooks/useArena';
 import { useChallenge } from '../hooks/useChallenge';
 import { Button } from '../components/ui/Button';
-import { Badge, DifficultyBadge, SampleBadge } from '../components/ui/Badge';
+import { Badge, DifficultyBadge } from '../components/ui/Badge';
 import { TechMark } from '../components/ui/TechMark';
 import { Reveal } from '../../../components/ui/Reveal';
 import { MAX_LIVES } from '../utils/arena';
 
 const steps = [
-'Inspect the provided code to understand the issue.',
-'Make the necessary changes to fix the bug.',
-'Submit your fix. Each incorrect submission costs 1 life.'];
-
+  'Inspect the provided code and error logs to understand the issue.',
+  'Make the necessary changes to fix the bug.',
+  'Submit your fix. Each incorrect submission costs 1 life.',
+];
 
 export function ChallengeReady() {
   const challenge = useChallenge();
-  const { startAttempt } = useArena();
+  const { startAttempt, challengesLoading, hydrating, actionError, clearActionError, attempt } = useArena();
   const navigate = useNavigate();
+  const [starting, setStarting] = useState(false);
+
+  if (hydrating || (challengesLoading && !challenge)) {
+    return <div className="p-8 text-sm text-muted">Loading challenge details…</div>;
+  }
   if (!challenge) return <Navigate to="/arena" replace />;
 
-  const begin = () => {
-    startAttempt(challenge.id);
-    navigate(`/arena/${challenge.id}/session`);
+  const begin = async () => {
+    if (starting) return;
+    clearActionError();
+    setStarting(true);
+    try {
+      const started = await startAttempt(challenge.id);
+      if (started) {
+        navigate(`/arena/${challenge.id}/${started.status === 'incorrect' ? 'incorrect' : 'session'}`);
+      }
+    } finally {
+      setStarting(false);
+    }
   };
 
   const rules = [
-  { icon: HeartIcon, tone: 'bg-bad-50 text-bad-500', title: `${MAX_LIVES} lives`, text: 'Each incorrect submission costs 1 life.' },
-  { icon: ClockIcon, tone: 'bg-brand-50 text-brand-600', title: `${challenge.minutes}:00 time limit`, text: `Complete the challenge within ${challenge.minutes} minutes.` },
-  { icon: StarIcon, tone: 'bg-warn-50 text-warn-500', title: `${challenge.xp} XP reward`, text: `Earn ${challenge.xp} XP for solving this challenge.` }];
+    { icon: HeartIcon, tone: 'bg-bad-50 text-bad-500', title: `${MAX_LIVES} lives`, text: 'Each incorrect submission costs 1 life.' },
+    { icon: ClockIcon, tone: 'bg-brand-50 text-brand-600', title: `${challenge.minutes}:00 time limit`, text: `Complete the challenge within ${challenge.timeLimitSeconds} seconds.` },
+    { icon: StarIcon, tone: 'bg-warn-50 text-warn-500', title: `${challenge.xp} base XP`, text: `Earn ${challenge.xp} base XP plus remaining time & life bonuses.` },
+  ];
 
+  const hasActiveOther =
+    attempt &&
+    attempt.challengeId !== challenge.id &&
+    (attempt.status === 'running' || attempt.status === 'incorrect' || attempt.status === 'pending');
 
   return (
     <div>
@@ -42,7 +61,11 @@ export function ChallengeReady() {
           <span className="text-muted">/</span>
           <span className="font-semibold text-ink">{challenge.title}</span>
         </nav>
-        <SampleBadge />
+        {challenge.revisionNumber && (
+          <Badge tone="neutral" mono>
+            Rev {challenge.revisionNumber}
+          </Badge>
+        )}
       </div>
 
       <Reveal className="mt-8">
@@ -64,9 +87,15 @@ export function ChallengeReady() {
 
           <p className="mt-6 max-w-xl text-xl font-medium leading-snug text-ink">{challenge.problem}</p>
 
+          {(actionError || hasActiveOther) && (
+            <div role="alert" className="mt-5 rounded-xl border border-bad-200 bg-bad-50 px-4 py-3 text-sm text-bad-700">
+              {actionError ?? `You already have an active session on ${attempt?.challengeId}. Finish or surrender it first.`}
+            </div>
+          )}
+
           <div className="mt-6 grid divide-y divide-line rounded-2xl border border-line sm:grid-cols-3 sm:divide-x sm:divide-y-0">
-            {rules.map(({ icon: Icon, tone, title, text }) =>
-            <div key={title} className="flex gap-3 p-4">
+            {rules.map(({ icon: Icon, tone, title, text }) => (
+              <div key={title} className="flex gap-3 p-4">
                 <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-full ${tone}`}>
                   <Icon className="h-5 w-5" aria-hidden="true" />
                 </span>
@@ -75,35 +104,35 @@ export function ChallengeReady() {
                   <p className="mt-0.5 text-sm leading-snug text-muted">{text}</p>
                 </div>
               </div>
-            )}
+            ))}
           </div>
 
           <div className="mt-7 border-t border-line pt-6">
             <h3 className="text-lg font-bold text-ink">How it works</h3>
             <ol className="relative mt-4 space-y-4">
               <span aria-hidden="true" className="absolute bottom-4 left-[17px] top-4 w-px bg-brand-100" />
-              {steps.map((s, i) =>
-              <li key={s} className="relative flex items-center gap-4">
+              {steps.map((s, i) => (
+                <li key={s} className="relative flex items-center gap-4">
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-brand-50 font-mono text-sm font-bold text-brand-700 ring-4 ring-white">
                     {i + 1}
                   </span>
                   <span className="text-[15px] text-ink-soft">{s}</span>
                 </li>
-              )}
+              ))}
             </ol>
           </div>
 
           <div className="mt-8 space-y-3">
-            <Button onClick={begin} size="lg" fullWidth>
-              Start Challenge
+            <Button onClick={() => void begin()} size="lg" fullWidth disabled={starting}>
+              {starting ? 'Starting session…' : 'Start Challenge'}
             </Button>
             <Button to="/arena" variant="neutral" size="lg" fullWidth>
               Back to Arena
             </Button>
           </div>
-          <p className="mt-4 text-center text-sm text-muted">Your timer starts when you select Start Challenge.</p>
+          <p className="mt-4 text-center text-sm text-muted">Your server timer starts when you select Start Challenge.</p>
         </section>
       </Reveal>
-    </div>);
-
+    </div>
+  );
 }

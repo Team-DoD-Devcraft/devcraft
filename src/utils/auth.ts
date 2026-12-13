@@ -50,7 +50,10 @@ export function saveStoredUser(user: Partial<DevCraftUser>): DevCraftUser {
 export function clearStoredUser(): void {
   try {
     localStorage.removeItem(STORAGE_KEY);
+    sessionStorage.removeItem('devcraft_access_token');
+    localStorage.removeItem('devcraft_access_token');
     window.dispatchEvent(new CustomEvent('devcraft_user_changed', { detail: DEFAULT_USER }));
+    window.dispatchEvent(new CustomEvent('devcraft_auth_token_changed'));
   } catch {
     // fallback
   }

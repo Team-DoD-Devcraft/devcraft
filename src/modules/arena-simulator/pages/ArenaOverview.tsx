@@ -1,9 +1,8 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
-import { ChevronRightIcon, PlayIcon, StarIcon, TerminalIcon, TrophyIcon } from 'lucide-react';
+import { AlertCircleIcon, ChevronRightIcon, PlayIcon, StarIcon, TerminalIcon, TrophyIcon } from 'lucide-react';
 import { useArena } from '../hooks/useArena';
-import { challenges } from '../data/challenges';
 import { heroWords, marqueeWords } from '../data/navigation';
 import { Typewriter } from '../components/Typewriter';
 import { ScrollMarquee } from '../components/ScrollMarquee';
@@ -13,17 +12,60 @@ import { Reveal } from '../../../components/ui/Reveal';
 import { StatTile } from '../components/ui/StatTile';
 import { CountUp } from '../components/ui/CountUp';
 import { TechMark } from '../components/ui/TechMark';
-import { SampleBadge } from '../components/ui/Badge';
+import { Badge } from '../components/ui/Badge';
 
 export function ArenaOverview() {
-  const { profile, completedIds } = useArena();
+  const {
+    challenges,
+    challengesLoading,
+    challengesError,
+    authRequired,
+    authError,
+    attempt,
+    profile,
+    completedIds,
+    refreshCatalog,
+  } = useArena();
   const reduce = useReducedMotion();
-  const next = challenges.find((c) => !completedIds.includes(c.id)) ?? challenges[0];
-
-  if (!next) return <p className="rounded-2xl border border-line bg-white p-6">No sample challenges are available.</p>;
+  const next = challenges.find(c => !completedIds.includes(c.id)) ?? challenges[0];
 
   return (
     <div className="space-y-8">
+      {(authRequired || challengesError) && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warn-200 bg-warn-50 px-5 py-4 text-sm text-ink"
+        >
+          <div className="flex items-center gap-3">
+            <AlertCircleIcon className="h-5 w-5 shrink-0 text-warn-600" aria-hidden="true" />
+            <span>
+              {authError ??
+                challengesError ??
+                'Sign in with a central DevCraft JWT session token to load live Arena challenges and save XP.'}
+            </span>
+          </div>
+          {!authRequired && (
+            <Button onClick={() => void refreshCatalog()} variant="outline" size="sm">
+              Retry
+            </Button>
+          )}
+        </div>
+      )}
+
+      {attempt && (attempt.status === 'running' || attempt.status === 'incorrect' || attempt.status === 'pending') && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-200 bg-brand-50 px-5 py-4 text-sm text-ink">
+          <span>
+            Active debug session in progress for <strong>{attempt.challengeId}</strong> ({attempt.livesLeft} lives left).
+          </span>
+          <Button
+            to={`/arena/${attempt.challengeId}/${attempt.status === 'incorrect' ? 'incorrect' : 'session'}`}
+            size="sm"
+          >
+            Resume Session
+          </Button>
+        </div>
+      )}
+
       <section className="grid items-center gap-8 lg:grid-cols-[1.15fr_1fr]">
         <div>
           <p className="inline-flex items-center gap-2 font-mono text-sm text-brand-600">
@@ -37,7 +79,12 @@ export function ArenaOverview() {
           </h2>
           <p className="mt-4 max-w-md text-lg text-muted">Solve coding bugs, sharpen your skills and earn XP.</p>
           <div className="mt-7 grid max-w-md grid-cols-[repeat(auto-fit,minmax(min(100%,13.5rem),1fr))] gap-3">
-            <Button to={`/arena/${next.id}`} size="lg" icon={<PlayIcon className="h-4 w-4 fill-current" aria-hidden="true" />}>
+            <Button
+              to={next ? `/arena/${next.id}` : '/arena'}
+              size="lg"
+              disabled={!next}
+              icon={<PlayIcon className="h-4 w-4 fill-current" aria-hidden="true" />}
+            >
               Start New Challenge
             </Button>
             <Button to="/leaderboard" variant="outline" size="lg" icon={<TrophyIcon className="h-4 w-4" aria-hidden="true" />}>
@@ -46,42 +93,53 @@ export function ArenaOverview() {
           </div>
         </div>
 
-        <motion.div
-          initial={reduce ? false : { opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1], delay: 0.1 }}>
-
-          <Link
-            to={`/arena/${next.id}`}
-            className="group block rounded-2xl border border-line bg-white/95 p-6 shadow-card backdrop-blur-sm transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-1 hover:border-brand-200 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400">
-
-            <div className="flex items-center justify-between">
-              <p className="text-sm font-semibold text-muted">Your next challenge</p>
-              <SampleBadge />
-            </div>
-            <div className="mt-4 flex items-start gap-4">
-              <TechMark tech={next.tech} />
-              <div className="min-w-0 flex-1">
-                <p className="text-lg font-bold text-ink">{next.title}</p>
-                <p className="mt-0.5 text-sm text-muted">
-                  {next.tech} • {next.difficulty}
-                </p>
+        {next ? (
+          <motion.div
+            initial={reduce ? false : { opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.3, ease: [0.23, 1, 0.32, 1], delay: 0.1 }}
+          >
+            <Link
+              to={`/arena/${next.id}`}
+              className="group block rounded-2xl border border-line bg-white/95 p-6 shadow-card backdrop-blur-sm transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-1 hover:border-brand-200 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-sm font-semibold text-muted">Your next challenge</p>
+                <Badge tone="brand" mono>
+                  {next.xp} XP
+                </Badge>
               </div>
-              <ChevronRightIcon
-                className="mt-3 h-5 w-5 text-muted transition-transform duration-150 ease-out group-hover:translate-x-1 group-hover:text-brand-600"
-                aria-hidden="true" />
-
-            </div>
-            <div className="mt-5 overflow-hidden rounded-xl bg-navy-950 px-4 py-3 font-mono text-[13px] ring-1 ring-navy-700">
-              <p className="text-syntax-com">{`// ${next.fileName} — bug detected`}</p>
-              <p className="mt-1 text-syntax-base">
-                <span className="text-white/30">7 </span>
-                <span className="underline decoration-bad-500 decoration-wavy underline-offset-4">{next.bugLine}</span>
-              </p>
-            </div>
-            <p className="mt-4 text-sm leading-relaxed text-muted">{next.summary.split('. ')[0]}.</p>
-          </Link>
-        </motion.div>
+              <div className="mt-4 flex items-start gap-4">
+                <TechMark tech={next.tech} />
+                <div className="min-w-0 flex-1">
+                  <p className="text-lg font-bold text-ink">{next.title}</p>
+                  <p className="mt-0.5 text-sm text-muted">
+                    {next.tech} • {next.difficulty}
+                  </p>
+                </div>
+                <ChevronRightIcon
+                  className="mt-3 h-5 w-5 text-muted transition-transform duration-150 ease-out group-hover:translate-x-1 group-hover:text-brand-600"
+                  aria-hidden="true"
+                />
+              </div>
+              {next.bugLine && (
+                <div className="mt-5 overflow-hidden rounded-xl bg-navy-950 px-4 py-3 font-mono text-[13px] ring-1 ring-navy-700">
+                  <p className="text-syntax-com">{`// ${next.fileName || next.id} — bug detected`}</p>
+                  <p className="mt-1 text-syntax-base">
+                    <span className="underline decoration-bad-500 decoration-wavy underline-offset-4">{next.bugLine}</span>
+                  </p>
+                </div>
+              )}
+              <p className="mt-4 text-sm leading-relaxed text-muted">{next.summary}</p>
+            </Link>
+          </motion.div>
+        ) : (
+          <div className="rounded-2xl border border-line bg-white/95 p-6 text-sm text-muted shadow-card">
+            {challengesLoading
+              ? 'Loading published challenges from Debug Arena API...'
+              : 'No published challenges are currently available.'}
+          </div>
+        )}
       </section>
 
       <section aria-label="Your arena stats" className="grid gap-4 sm:grid-cols-2">
@@ -98,18 +156,28 @@ export function ArenaOverview() {
           <h2 id="available" className="text-2xl font-bold tracking-tight text-ink">
             Available Challenges
           </h2>
-          <SampleBadge />
+          <Badge tone="neutral" mono>
+            {challengesLoading ? 'Syncing…' : `${challenges.length} published`}
+          </Badge>
         </div>
-        <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {challenges.map((c, i) =>
-          <Reveal key={c.id} delay={i * 0.05} className="row-span-4 grid [grid-template-rows:subgrid]">
-              <ChallengeCard challenge={c} solved={completedIds.includes(c.id)} />
-            </Reveal>
-          )}
-        </div>
+        {challengesLoading && challenges.length === 0 ? (
+          <p className="mt-6 text-sm text-muted">Fetching challenges from backend…</p>
+        ) : challenges.length === 0 ? (
+          <p className="mt-6 rounded-2xl border border-line bg-white p-6 text-sm text-muted">
+            No published challenges found. Curators must certify and publish challenges before learners can start them.
+          </p>
+        ) : (
+          <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+            {challenges.map((c, i) => (
+              <Reveal key={c.id} delay={i * 0.05} className="row-span-4 grid [grid-template-rows:subgrid]">
+                <ChallengeCard challenge={c} solved={completedIds.includes(c.id)} />
+              </Reveal>
+            ))}
+          </div>
+        )}
       </section>
 
       <ScrollMarquee words={marqueeWords} />
-    </div>);
-
+    </div>
+  );
 }

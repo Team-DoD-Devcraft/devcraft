@@ -1,24 +1,33 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { ArrowRightIcon, ClockIcon, HeartCrackIcon, HeartIcon, HexagonIcon, LightbulbIcon } from 'lucide-react';
 import { useArena } from '../hooks/useArena';
 import { useChallenge } from '../hooks/useChallenge';
 import { ResultCard } from '../components/ResultCard';
 import { Button } from '../components/ui/Button';
-import { SampleBadge } from '../components/ui/Badge';
 import { TechMark } from '../components/ui/TechMark';
 import { Reveal } from '../../../components/ui/Reveal';
 import { MAX_LIVES } from '../utils/arena';
 
 export function NoLivesLeft() {
   const challenge = useChallenge();
-  const { startAttempt } = useArena();
+  const { startAttempt, actionError } = useArena();
   const navigate = useNavigate();
+  const [retrying, setRetrying] = useState(false);
+
   if (!challenge) return <Navigate to="/arena" replace />;
 
-  const retry = (hint = false) => {
-    startAttempt(challenge.id);
-    navigate(`/arena/${challenge.id}/session`, { state: { hint } });
+  const retry = async (hint = false) => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      const started = await startAttempt(challenge.id);
+      if (started) {
+        navigate(`/arena/${challenge.id}/session`, { state: { hint } });
+      }
+    } finally {
+      setRetrying(false);
+    }
   };
 
   return (
@@ -27,7 +36,12 @@ export function NoLivesLeft() {
       icon={HeartCrackIcon}
       title="No Lives Left"
       subtitle={`You have used all ${MAX_LIVES} lives. This attempt has ended.`}
-      corner={<SampleBadge />}>
+    >
+      {actionError && (
+        <p role="alert" className="rounded-xl border border-bad-200 bg-bad-50 px-4 py-3 text-sm text-bad-700">
+          {actionError}
+        </p>
+      )}
 
       <Reveal>
         <div className="flex items-center gap-4 rounded-2xl border border-line p-4">
@@ -47,9 +61,9 @@ export function NoLivesLeft() {
           <div>
             <p className="text-sm text-muted">Lives left</p>
             <div className="mt-2 flex justify-center gap-1" aria-label="0 lives left">
-              {Array.from({ length: MAX_LIVES }).map((_, i) =>
-              <HeartIcon key={i} className="h-5 w-5 text-bad-500/40" aria-hidden="true" />
-              )}
+              {Array.from({ length: MAX_LIVES }).map((_, i) => (
+                <HeartIcon key={i} className="h-5 w-5 text-bad-500/40" aria-hidden="true" />
+              ))}
             </div>
             <p className="mt-1 font-mono text-sm text-muted">0 / {MAX_LIVES}</p>
           </div>
@@ -76,25 +90,26 @@ export function NoLivesLeft() {
         <p className="flex-1 text-sm text-ink-soft">Review the hint, then come back with a fresh approach.</p>
         <button
           type="button"
-          onClick={() => retry(true)}
-          className="group inline-flex items-center gap-1 text-sm font-semibold text-brand-700">
-
+          onClick={() => void retry(true)}
+          disabled={retrying}
+          className="group inline-flex items-center gap-1 text-sm font-semibold text-brand-700"
+        >
           View Hint
           <ArrowRightIcon className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden="true" />
         </button>
       </div>
 
       <div className="space-y-3 pt-2">
-        <Button onClick={() => retry()} size="lg" fullWidth>
-          Try Again
+        <Button onClick={() => void retry(false)} size="lg" fullWidth disabled={retrying}>
+          {retrying ? 'Starting new session…' : 'Try Again'}
         </Button>
         <Button to="/arena" variant="neutral" size="lg" fullWidth>
           Back to Launchpad
         </Button>
       </div>
       <p className="text-center text-sm text-muted">
-        A new attempt starts with {MAX_LIVES} lives and a {challenge.minutes}-minute timer.
+        A new attempt starts with {MAX_LIVES} lives and a {challenge.minutes}-minute server timer.
       </p>
-    </ResultCard>);
-
+    </ResultCard>
+  );
 }
