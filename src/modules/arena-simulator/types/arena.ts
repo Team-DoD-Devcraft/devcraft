@@ -121,6 +121,11 @@ export interface LeaderboardPeriod {
   totalEligible: number;
   stale: boolean;
   asOf?: string;
+  lastUpdatedAt?: string | null;
+  nextUpdateAt?: string | null;
+  cutoffAt?: string | null;
+  scheduleTimezone?: string;
+  updateIntervalHours?: number;
 }
 
 export interface SessionDTO {
@@ -245,4 +250,9 @@ export interface LeaderboardResponseDTO {
   totalEligible: number;
   stale: boolean;
   asOf: string;
+  lastUpdatedAt?: string | null;
+  nextUpdateAt?: string;
+  cutoffAt?: string | null;
+  scheduleTimezone?: string;
+  updateIntervalHours?: number;
 }

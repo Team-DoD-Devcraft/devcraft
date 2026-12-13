@@ -1,11 +1,12 @@
 import React, { Suspense, lazy } from 'react';
 import { MentorshipRoutes } from './modules/mentorship/MentorshipRoutes';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { MotionConfig } from 'framer-motion';
 import { Toaster } from 'sonner';
 
 // Master Shared Layout
 import { AppShell } from './components/layout/AppShell';
+import { ArenaProvider } from './modules/arena-simulator/contexts/ArenaProvider';
 import { ScrollToTop } from './components/layout/ScrollToTop';
 
 // Placeholder view for modules being developed by team members
@@ -65,12 +66,14 @@ export function App() {
             />
 
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
-            <Route path="/arena/*" element={<ArenaFeature />} />
+            <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
+              <Route path="/arena/*" element={<ArenaFeature />} />
+              <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
+            </Route>
             <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community/*" element={<ComingSoon />} />
             <Route path="/mentorship/*" element={<MentorshipRoutes />} />
-            <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
 
             {/* Utility Pages */}
             <Route path="/settings" element={<ComingSoon />} />

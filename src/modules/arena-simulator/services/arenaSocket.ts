@@ -1,6 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
 import { resolveArenaBaseUrl } from './arenaApi';
-import { getArenaAccessToken } from './authToken';
+import { getArenaAccessToken, rejectAccessToken, subscribeAccessToken } from './authToken';
 
 export interface SocketEnvelope {
   eventId: string;
@@ -24,35 +24,60 @@ export interface ArenaSocketConnection {
   disconnect: () => void;
 }
 
-export function connectArenaSessionSocket(
-  sessionId: string,
-  handlers: ArenaSocketHandlers,
-  options?: {
-    baseUrl?: string;
-    tokenProvider?: () => string | null;
-    ioFactory?: typeof io;
-  },
-): ArenaSocketConnection {
-  const token = (options?.tokenProvider ?? getArenaAccessToken)();
-  if (!token) {
-    return {
-      disconnect: () => undefined,
-    };
-  }
+interface SocketOptions {
+  baseUrl?: string;
+  tokenProvider?: () => string | null;
+  ioFactory?: typeof io;
+}
+
+function openAuthenticatedSocket(options?: SocketOptions, onAuthExpired?: () => void) {
+  const tokenProvider = options?.tokenProvider ?? getArenaAccessToken;
+  const token = tokenProvider();
+  if (!token) return null;
 
   const baseUrl = (options?.baseUrl ?? resolveArenaBaseUrl()).replace(/\/+$/, '');
   const createSocket = options?.ioFactory ?? io;
+  let disconnected = false;
+  const socket: Socket = createSocket(baseUrl, {
+    auth: callback => callback({ token: !disconnected && tokenProvider() === token ? token : null }),
+    transports: ['websocket', 'polling'],
+  });
+  const disconnect = () => {
+    if (disconnected) return;
+    disconnected = true;
+    unsubscribe?.();
+    socket.removeAllListeners();
+    socket.disconnect();
+  };
+  const unsubscribe = options?.tokenProvider ? undefined : subscribeAccessToken(() => {
+    if (tokenProvider() !== token) disconnect();
+  });
+  const reject = () => {
+    onAuthExpired?.();
+    disconnect();
+    if (!options?.tokenProvider) rejectAccessToken(token);
+  };
+  socket.on('auth.expired', reject);
+  socket.on('connect_error', (error: Error) => {
+    if (error.message === 'Unauthorized') reject();
+  });
+  return { socket, disconnect };
+}
+
+export function connectArenaSessionSocket(
+  sessionId: string,
+  handlers: ArenaSocketHandlers,
+  options?: SocketOptions,
+): ArenaSocketConnection {
+  const connection = openAuthenticatedSocket(options, handlers.onAuthExpired);
+  if (!connection) return { disconnect: () => undefined };
+  const { socket } = connection;
   const seenEventIds = new Set<string>();
   let hasConnectedOnce = false;
   let disposed = false;
 
-  const socket: Socket = createSocket(baseUrl, {
-    auth: { token },
-    transports: ['websocket', 'polling'],
-  });
-
   const acceptEvent = (payload: unknown): payload is SocketEnvelope => {
-    if (!payload || typeof payload !== 'object') return false;
+    if (disposed || !payload || typeof payload !== 'object') return false;
     const envelope = payload as SocketEnvelope;
     if (envelope.sessionId !== sessionId) return false;
     if (typeof envelope.eventId === 'string') {
@@ -69,7 +94,7 @@ export function connectArenaSessionSocket(
   const joinRoom = () => {
     if (disposed) return;
     socket.emit('session:join', { sessionId }, (ack?: { ok?: boolean; error?: string }) => {
-      if (!ack?.ok && ack?.error) {
+      if (!disposed && !ack?.ok && ack?.error) {
         handlers.onConnectionError?.(ack.error);
       }
     });
@@ -99,10 +124,6 @@ export function connectArenaSessionSocket(
     if (acceptEvent(payload)) handlers.onXpAwarded?.(payload);
   });
 
-  socket.on('auth.expired', () => {
-    handlers.onAuthExpired?.();
-  });
-
   socket.on('connect_error', (err: Error) => {
     handlers.onConnectionError?.(err.message);
   });
@@ -110,13 +131,25 @@ export function connectArenaSessionSocket(
   return {
     disconnect: () => {
       disposed = true;
-      try {
-        socket.emit('session:leave', { sessionId });
-      } catch {
-        // ignore if already disconnected
-      }
-      socket.removeAllListeners();
-      socket.disconnect();
+      connection.disconnect();
     },
   };
+}
+
+export function connectLeaderboardSocket(
+  onLeaderboardUpdated: () => void,
+  options?: SocketOptions,
+): ArenaSocketConnection {
+  const connection = openAuthenticatedSocket(options);
+  if (!connection) return { disconnect: () => undefined };
+  const { socket } = connection;
+  let connected = false;
+  socket.on('connect', () => {
+    if (connected) onLeaderboardUpdated();
+    connected = true;
+  });
+  socket.on('leaderboard.updated', () => {
+    onLeaderboardUpdated();
+  });
+  return { disconnect: connection.disconnect };
 }

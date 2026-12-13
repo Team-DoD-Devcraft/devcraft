@@ -41,7 +41,7 @@ export function ArenaOverview() {
             <span>
               {authError ??
                 challengesError ??
-                'Sign in with a central DevCraft JWT session token to load live Arena challenges and save XP.'}
+                'Sign in to DevCraft to load Arena challenges and save XP.'}
             </span>
           </div>
           {!authRequired && (

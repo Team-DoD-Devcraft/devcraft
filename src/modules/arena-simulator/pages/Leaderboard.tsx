@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { AlertCircleIcon, ArrowRightIcon, HexagonIcon } from 'lucide-react';
 import { useArena } from '../hooks/useArena';
+import { connectLeaderboardSocket } from '../services/arenaSocket';
 import { Avatar } from '../components/ui/Avatar';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -36,8 +37,15 @@ export function Leaderboard() {
   const [periodId, setPeriodId] = useState<LeaderboardPeriod['id']>('global');
   const [limit, setLimit] = useState(25);
   const [board, setBoard] = useState<LeaderboardPeriod | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (authRequired) return;
+    const conn = connectLeaderboardSocket(() => setRefreshTick(t => t + 1));
+    return () => conn.disconnect();
+  }, [authRequired]);
 
   useEffect(() => {
     if (authRequired) {
@@ -61,18 +69,37 @@ export function Leaderboard() {
     return () => {
       cancelled = true;
     };
-  }, [periodId, limit, authRequired, loadLeaderboard]);
+  }, [periodId, limit, authRequired, loadLeaderboard, refreshTick]);
+
+  const nextUpdateAt = board?.nextUpdateAt;
+  const needsSnapshot = board?.stale;
+  useEffect(() => {
+    if (authRequired || !nextUpdateAt) return;
+    const delay = needsSnapshot ? 60_000 : Math.max(1_000, Date.parse(nextUpdateAt) - Date.now());
+    const timer = window.setTimeout(() => setRefreshTick(t => t + 1), delay);
+    return () => window.clearTimeout(timer);
+  }, [authRequired, nextUpdateAt, needsSnapshot, refreshTick]);
 
   const activeLabel = PERIODS.find(p => p.id === periodId)?.label ?? 'Global';
   const learners = board?.learners ?? [];
-  const you = board?.you ?? (profile.rank !== null ? { rank: profile.rank, xp: profile.totalXp } : null);
+  const you = board?.you ?? null;
+  const scheduleTimezone = board?.scheduleTimezone ?? 'Asia/Colombo';
+  const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: scheduleTimezone });
+  const lastUpdatedText = board?.lastUpdatedAt ? timestamp.format(new Date(board.lastUpdatedAt)) : 'Pending first snapshot';
+  const nextUpdateText = nextUpdateAt ? timestamp.format(new Date(nextUpdateAt)) : null;
 
   return (
     <div>
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-4xl font-extrabold tracking-tight text-ink">Global Leaderboard</h2>
-          <p className="mt-2 text-lg text-muted">See how your learning progress compares.</p>
+          <p className="mt-2 text-lg text-muted">
+            Rankings refresh daily. Times shown in {scheduleTimezone}.
+          </p>
+          <p className="mt-1 text-xs font-mono text-muted">
+            Last updated: {lastUpdatedText}
+            {nextUpdateText ? ` • Next update: ${nextUpdateText}` : ''}
+          </p>
         </div>
         {board?.stale && (
           <Badge tone="warn" mono>
@@ -84,7 +111,7 @@ export function Leaderboard() {
       {(authRequired || error) && (
         <div role="alert" className="mt-6 flex items-center gap-3 rounded-2xl border border-warn-200 bg-warn-50 px-5 py-4 text-sm text-ink">
           <AlertCircleIcon className="h-5 w-5 shrink-0 text-warn-600" aria-hidden="true" />
-          <span>{authError ?? error ?? 'Sign in with a central DevCraft JWT to view live rankings.'}</span>
+          <span>{authError ?? error ?? 'Sign in to DevCraft to view rankings.'}</span>
         </div>
       )}
 
@@ -181,9 +208,14 @@ export function Leaderboard() {
             )}
 
             <div className="border-t border-line p-3">
-              <p className="px-3 pb-2 pt-1 text-sm font-semibold text-muted">
-                Your position {board ? `(${board.totalEligible} eligible learners)` : ''}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2 pt-1 text-sm text-muted">
+                <span className="font-semibold">
+                  Your snapshot position {board ? `(${board.totalEligible} eligible learners)` : ''}
+                </span>
+                <span className="font-mono text-xs">
+                  Personal XP (live): {formatNumber(profile.totalXp)} XP
+                </span>
+              </div>
               <div className="flex min-w-[536px] items-center rounded-xl bg-brand-50 py-3.5 ring-1 ring-inset ring-brand-100">
                 <span className="w-[108px] px-6 font-mono text-xl font-bold text-ink">
                   {you ? `#${you.rank}` : '—'}

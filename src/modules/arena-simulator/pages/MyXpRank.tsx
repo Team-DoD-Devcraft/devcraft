@@ -76,7 +76,7 @@ export function MyXpRank() {
       {authRequired && (
         <div role="alert" className="flex items-center gap-3 rounded-2xl border border-warn-200 bg-warn-50 px-5 py-4 text-sm text-ink">
           <AlertCircleIcon className="h-5 w-5 shrink-0 text-warn-600" aria-hidden="true" />
-          <span>{authError ?? 'Sign in with a central DevCraft JWT to view your verified XP ledger and rank.'}</span>
+          <span>{authError ?? 'Sign in to DevCraft to view your XP history and rank.'}</span>
         </div>
       )}
 
@@ -115,7 +115,7 @@ export function MyXpRank() {
           <StatTile icon={BookOpenIcon} label="Challenges solved" value={<CountUp value={profile.solved} />} />
         </Reveal>
         <Reveal delay={0.1}>
-          <StatTile icon={TrophyIcon} label="Global rank" value={profile.rank ? `#${profile.rank}` : 'Unranked'} />
+          <StatTile icon={TrophyIcon} label="Global rank (24h snapshot)" value={profile.rank ? `#${profile.rank}` : 'Unranked'} />
         </Reveal>
       </div>
 

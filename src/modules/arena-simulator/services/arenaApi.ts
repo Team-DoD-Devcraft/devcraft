@@ -1,4 +1,4 @@
-import { getArenaAccessToken } from './authToken';
+import { getArenaAccessToken, rejectAccessToken } from './authToken';
 import type {
   Challenge,
   Difficulty,
@@ -78,20 +78,21 @@ export interface ApiRequestOptions {
   timeoutMs?: number;
   baseUrl?: string;
   tokenProvider?: () => string | null;
+  onUnauthorized?: (token: string) => void;
   fetchImpl?: typeof fetch;
 }
 
 export async function arenaRequest<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
   const baseUrl = (options.baseUrl ?? resolveArenaBaseUrl()).replace(/\/+$/, '');
   const fetchFn = options.fetchImpl ?? fetch;
-  const token = (options.tokenProvider ?? getArenaAccessToken)();
+  const tokenProvider = options.tokenProvider ?? getArenaAccessToken;
+  const token = tokenProvider();
+  if (!token) throw new ArenaApiError(401, 'unauthorized', 'Sign in to access Debug Arena.');
   const timeoutMs = options.timeoutMs ?? 10_000;
 
-  const headers: Record<string, string> = {
-    ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(options.headers ?? {}),
-  };
+  const headers = new Headers(options.headers);
+  if (options.body !== undefined) headers.set('Content-Type', 'application/json');
+  headers.set('Authorization', 'Bearer ' + token);
 
   let response: Response;
   try {
@@ -114,7 +115,13 @@ export async function arenaRequest<T>(path: string, options: ApiRequestOptions =
     parsed = await response.json().catch(() => null);
   }
 
+  if (tokenProvider() !== token) throw new ArenaApiError(401, 'unauthorized', 'Authentication changed during this request.');
+
   if (!response.ok) {
+    if (response.status === 401) {
+      const onUnauthorized = options.onUnauthorized ?? (options.tokenProvider ? undefined : rejectAccessToken);
+      onUnauthorized?.(token);
+    }
     const serverMsg =
       parsed && typeof parsed === 'object' && 'error' in parsed && typeof (parsed as { error?: unknown }).error === 'string'
         ? (parsed as { error: string }).error
@@ -229,7 +236,7 @@ export function mapChallengeDetail(detail: BackendChallengeDetail): Challenge {
   };
 }
 
-export function createArenaApiClient(config?: Pick<ApiRequestOptions, 'baseUrl' | 'tokenProvider' | 'fetchImpl'>) {
+export function createArenaApiClient(config?: Pick<ApiRequestOptions, 'baseUrl' | 'tokenProvider' | 'onUnauthorized' | 'fetchImpl'>) {
   const call = <T,>(path: string, opts: ApiRequestOptions = {}) =>
     arenaRequest<T>(path, { ...config, ...opts });
 

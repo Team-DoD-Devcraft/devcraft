@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { getStoredUser } from '../../../utils/auth';
 import {
   ArenaApiError,
-  arenaApi,
+  createArenaApiClient,
   mapChallengeDetail,
   mapChallengeListItem,
 } from '../services/arenaApi';
 import { connectArenaSessionSocket } from '../services/arenaSocket';
-import { getArenaAccessToken } from '../services/authToken';
+import { getArenaAccessToken, rejectAccessToken, subscribeAccessToken } from '../services/authToken';
 import type {
   Attempt,
   AttemptStatus,
@@ -69,7 +69,7 @@ function buildFilesMap(
 
 function toFriendlyError(err: unknown): string {
   if (err instanceof ArenaApiError) {
-    if (err.code === 'unauthorized') return 'Authentication required. Sign in with a central DevCraft JWT to continue.';
+    if (err.code === 'unauthorized') return 'Sign in to DevCraft to continue.';
     if (err.code === 'forbidden') return 'Your current account does not have permission for this Arena action.';
     if (err.code === 'rate_limited') {
       return err.retryAfterSeconds
@@ -82,9 +82,27 @@ function toFriendlyError(err: unknown): string {
 }
 
 export function ArenaProvider({ children }: { children: ReactNode }) {
+  const [session, setSession] = useState(() => ({ token: getArenaAccessToken(), version: 0 }));
+  useLayoutEffect(() => {
+    const sync = () => {
+      const token = getArenaAccessToken();
+      setSession(previous => previous.token === token ? previous : { token, version: previous.version + 1 });
+    };
+    const unsubscribe = subscribeAccessToken(sync);
+    sync();
+    return unsubscribe;
+  }, []);
+
+  return <ArenaSession key={session.version} authToken={session.token}>{children}</ArenaSession>;
+}
+
+function ArenaSession({ children, authToken }: { children: ReactNode; authToken: string | null }) {
+  const api = useMemo(() => createArenaApiClient({
+    tokenProvider: () => getArenaAccessToken() === authToken ? authToken : null,
+    onUnauthorized: rejectAccessToken,
+  }), [authToken]);
   const [user, setUser] = useState(getStoredUser);
-  const [authToken, setAuthToken] = useState<string | null>(() => getArenaAccessToken());
-  const [hydrating, setHydrating] = useState<boolean>(() => Boolean(getArenaAccessToken()));
+  const [hydrating, setHydrating] = useState(() => Boolean(authToken));
   const [authSubject, setAuthSubject] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -115,8 +133,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
   const [xpHistory, setXpHistory] = useState<ArenaContextValue['xpHistory']>([]);
   const [badges, setBadges] = useState<ArenaContextValue['badges']>([]);
 
-  const authSubjectRef = useRef<string | null>(null);
-  authSubjectRef.current = authSubject;
+  const progressRequest = useRef(0);
   const attemptRef = useRef<Attempt | null>(null);
   attemptRef.current = attempt;
   const challengeCacheRef = useRef<Record<string, Challenge>>({});
@@ -124,16 +141,11 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const syncUser = () => setUser(getStoredUser());
-    const syncToken = () => setAuthToken(getArenaAccessToken());
     window.addEventListener('storage', syncUser);
-    window.addEventListener('storage', syncToken);
     window.addEventListener('devcraft_user_changed', syncUser);
-    window.addEventListener('devcraft_auth_token_changed', syncToken);
     return () => {
       window.removeEventListener('storage', syncUser);
-      window.removeEventListener('storage', syncToken);
       window.removeEventListener('devcraft_user_changed', syncUser);
-      window.removeEventListener('devcraft_auth_token_changed', syncToken);
     };
   }, []);
 
@@ -213,7 +225,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     setChallengesLoading(true);
     setChallengesError(null);
     try {
-      const response = await arenaApi.listChallenges({ limit: 100 });
+      const response = await api.listChallenges({ limit: 100 });
       const mapped = response.items.map(item => {
         const cached = challengeCacheRef.current[item.slug];
         return cached && cached.revisionId === item.revisionId ? cached : mapChallengeListItem(item);
@@ -224,15 +236,15 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     } finally {
       setChallengesLoading(false);
     }
-  }, [authToken]);
+  }, [api, authToken]);
 
   const loadChallengeDetail = useCallback(
     async (slug: string): Promise<Challenge | undefined> => {
+      if (!authSubject) return undefined;
       const cached = challengeCacheRef.current[slug];
       if (cached && cached.starterFiles.length > 0) return cached;
-      if (!authToken) return undefined;
       try {
-        const detail = await arenaApi.getChallenge(slug);
+        const detail = await api.getChallenge(slug);
         const mapped = mapChallengeDetail(detail);
         setChallengeCache(prev => ({ ...prev, [slug]: mapped }));
         setChallenges(prev => {
@@ -245,18 +257,20 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
         return undefined;
       }
     },
-    [authToken],
+    [api, authSubject],
   );
 
   const refreshProgress = useCallback(async () => {
     if (!authToken) return;
+    const request = ++progressRequest.current;
     try {
       const [prog, hist, badgeRes, globalBoard] = await Promise.all([
-        arenaApi.getMyProgress(),
-        arenaApi.getMyXpHistory(25),
-        arenaApi.getMyBadges(),
-        arenaApi.getLeaderboard('global', 1).catch(() => null),
+        api.getMyProgress(),
+        api.getMyXpHistory(25),
+        api.getMyBadges(),
+        api.getLeaderboard('global', 1).catch(() => null),
       ]);
+      if (request !== progressRequest.current || getArenaAccessToken() !== authToken) return;
       setCompletedIds(prog.solvedSlugs);
       setProgressState({
         totalXp: prog.totalXp,
@@ -276,46 +290,19 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
         setAuthError(toFriendlyError(err));
       }
     }
-  }, [authToken]);
+  }, [api, authToken]);
 
   // Initial authenticated hydration + active session recovery on mount/token change.
   useEffect(() => {
-    if (!authToken) {
-      setHydrating(false);
-      setAuthSubject(null);
-      setAuthError(null);
-      setAttempt(null);
-      setLastRun(null);
-      setLastAttempt(null);
-      setCompletedIds([]);
-      setXpHistory([]);
-      setBadges([]);
-      setProgressState({
-        totalXp: 0,
-        arenaXp: 0,
-        dailyXp: 0,
-        weeklyXp: 0,
-        monthlyXp: 0,
-        solved: 0,
-        rank: null,
-        activeBadgeCount: 0,
-        streakMilestones: [],
-      });
-      return;
-    }
+    if (!authToken) return;
 
     let cancelled = false;
     setHydrating(true);
     async function hydrate() {
       try {
         try {
-          const me = await arenaApi.getAuthMe();
+          const me = await api.getAuthMe();
           if (cancelled) return;
-          if (authSubjectRef.current && authSubjectRef.current !== me.subject) {
-            setAttempt(null);
-            setLastRun(null);
-            setLastAttempt(null);
-          }
           setAuthSubject(me.subject);
           setAuthError(null);
         } catch (err) {
@@ -326,9 +313,10 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
         }
 
         await Promise.all([refreshCatalog(), refreshProgress()]);
+        if (cancelled) return;
 
         try {
-          const active = await arenaApi.getActiveSession();
+          const active = await api.getActiveSession();
           if (!cancelled) {
             applySessionPayload(active, active.serverTime, active.attempts, active.challenge, false);
           }
@@ -345,7 +333,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [authToken, refreshCatalog, refreshProgress, applySessionPayload]);
+  }, [api, authToken, refreshCatalog, refreshProgress, applySessionPayload]);
 
   // Socket.IO connection for the active/pending session room.
   const activeSessionId = attempt?.sessionId ?? null;
@@ -353,7 +341,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     attempt?.status === 'running' || attempt?.status === 'pending' || attempt?.status === 'incorrect';
 
   useEffect(() => {
-    if (!authToken || !activeSessionId || !sessionIsLive) return;
+    if (!authSubject || !activeSessionId || !sessionIsLive) return;
 
     const conn = connectArenaSessionSocket(activeSessionId, {
       onSessionUpdated: envelope => {
@@ -437,7 +425,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
       },
       onReconnect: async reconnectedSessionId => {
         try {
-          const fresh = await arenaApi.getSession(reconnectedSessionId);
+          const fresh = await api.getSession(reconnectedSessionId);
           applySessionPayload(fresh, fresh.serverTime, fresh.attempts, fresh.challenge, true);
           await refreshProgress();
         } catch {
@@ -452,7 +440,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     return () => {
       conn.disconnect();
     };
-  }, [authToken, activeSessionId, sessionIsLive, syncServerClock, applySessionPayload, refreshProgress]);
+  }, [api, authSubject, activeSessionId, sessionIsLive, syncServerClock, applySessionPayload, refreshProgress]);
 
   // Server-authoritative deadline expiry sync (verifies with backend instead of inventing local outcomes).
   const activeDeadline =
@@ -464,20 +452,21 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     const msLeft = Math.max(50, activeDeadline - (Date.now() + serverClockOffsetMs) + 150);
     const timer = window.setTimeout(async () => {
       try {
-        const latest = await arenaApi.getSession(targetSessionId);
+        const latest = await api.getSession(targetSessionId);
         applySessionPayload(latest, latest.serverTime, latest.attempts, latest.challenge, true);
       } catch {
         // ignore if session already closed
       }
     }, msLeft);
     return () => window.clearTimeout(timer);
-  }, [activeDeadline, serverClockOffsetMs, applySessionPayload]);
+  }, [api, activeDeadline, serverClockOffsetMs, applySessionPayload]);
 
   const startAttempt = useCallback(
     async (challengeSlug: string): Promise<Attempt | null> => {
+      if (!authSubject) return null;
       setActionError(null);
       try {
-        const started = await arenaApi.startSession(challengeSlug);
+        const started = await api.startSession(challengeSlug);
         const created = applySessionPayload(started, started.serverTime, [], started.challenge, false, 'running');
         setLastRun(null);
         setLastAttempt(null);
@@ -485,7 +474,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
       } catch (err) {
         if (err instanceof ArenaApiError && err.code === 'conflict') {
           try {
-            const active = await arenaApi.getActiveSession();
+            const active = await api.getActiveSession();
             if (active.challengeSlug === challengeSlug) {
               return applySessionPayload(active, active.serverTime, active.attempts, active.challenge, false);
             }
@@ -497,7 +486,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
         return null;
       }
     },
-    [applySessionPayload],
+    [api, applySessionPayload, authSubject],
   );
 
   const updateCode = useCallback((code: string, filePath?: string) => {
@@ -560,7 +549,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
         : `sub-${current.sessionId}-${current.stateVersion}-${Date.now()}`;
 
     try {
-      const result = await arenaApi.submitAttempt(current.sessionId, files, idempotencyKey);
+      const result = await api.submitAttempt(current.sessionId, files, idempotencyKey);
       syncServerClock(result.serverTime);
       setLastAttempt(result.attempt);
 
@@ -603,7 +592,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       setActionError(toFriendlyError(err));
       try {
-        const fresh = await arenaApi.getSession(current.sessionId);
+        const fresh = await api.getSession(current.sessionId);
         applySessionPayload(fresh, fresh.serverTime, fresh.attempts, fresh.challenge, true);
       } catch {
         setAttempt(prev => (prev && prev.status === 'pending' ? { ...prev, status: 'running' } : prev));
@@ -611,14 +600,14 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     } finally {
       setSubmitting(false);
     }
-  }, [submitting, syncServerClock, refreshProgress, applySessionPayload]);
+  }, [api, submitting, syncServerClock, refreshProgress, applySessionPayload]);
 
   const surrenderAttempt = useCallback(async () => {
     const current = attemptRef.current;
     if (!current || submitting) return;
     setActionError(null);
     try {
-      const updated = await arenaApi.surrenderSession(current.sessionId);
+      const updated = await api.surrenderSession(current.sessionId);
       syncServerClock(updated.serverTime);
       setAttempt(prev =>
         prev && prev.sessionId === updated.id
@@ -632,24 +621,24 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       setActionError(toFriendlyError(err));
     }
-  }, [submitting, syncServerClock]);
+  }, [api, submitting, syncServerClock]);
 
   const resumeAttempt = useCallback(async () => {
     const current = attemptRef.current;
     if (!current) return;
     setActionError(null);
     try {
-      const fresh = await arenaApi.getSession(current.sessionId);
+      const fresh = await api.getSession(current.sessionId);
       const forcedStatus: AttemptStatus | undefined = fresh.status === 'active' ? 'running' : undefined;
       applySessionPayload(fresh, fresh.serverTime, fresh.attempts, fresh.challenge, true, forcedStatus);
     } catch (err) {
       setActionError(toFriendlyError(err));
     }
-  }, [applySessionPayload]);
+  }, [api, applySessionPayload]);
 
   const loadLeaderboard = useCallback(
     async (period: LeaderboardPeriod['id'], limit = 100): Promise<LeaderboardPeriod> => {
-      const res = await arenaApi.getLeaderboard(period, limit);
+      const res = await api.getLeaderboard(period, limit);
       return {
         id: period,
         label: PERIOD_LABELS[period],
@@ -664,15 +653,21 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
         totalEligible: res.totalEligible,
         stale: res.stale,
         asOf: res.asOf,
+        lastUpdatedAt: res.lastUpdatedAt === undefined ? res.asOf : res.lastUpdatedAt,
+        nextUpdateAt: res.nextUpdateAt ?? null,
+        cutoffAt: res.cutoffAt ?? null,
+        scheduleTimezone: res.scheduleTimezone ?? 'Asia/Colombo',
+        updateIntervalHours: res.updateIntervalHours ?? 24,
       };
     },
-    [],
+    [api],
   );
 
+  const accountProfile = authSubject && user.subject === authSubject ? user : null;
   const profile: Profile = {
-    firstName: user.firstName,
-    fullName: user.fullName,
-    initials: user.initials,
+    firstName: accountProfile?.firstName ?? 'Learner',
+    fullName: accountProfile?.fullName ?? 'Arena Learner',
+    initials: accountProfile?.initials ?? 'AL',
     subject: authSubject,
     totalXp: progressState.totalXp,
     arenaXp: progressState.arenaXp,
@@ -690,7 +685,7 @@ export function ArenaProvider({ children }: { children: ReactNode }) {
     challenges,
     challengesLoading,
     challengesError,
-    authRequired: !authToken || Boolean(authError),
+    authRequired: !authSubject || Boolean(authError),
     authError,
     attempt,
     lastRun,
