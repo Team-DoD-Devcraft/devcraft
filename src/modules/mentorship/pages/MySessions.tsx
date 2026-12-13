@@ -2,9 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   cancelSession,
-  getMentors,
   getSessions,
-  type Mentor,
   type Session,
   type SessionStatus,
 } from '../services/mentorshipApi';
@@ -25,7 +23,6 @@ const statusStyles: Record<SessionStatus, string> = {
 export function MySessions() {
   const [filter, setFilter] = useState<'All' | SessionStatus>('All');
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [mentors, setMentors] = useState<Mentor[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [cancellingId, setCancellingId] = useState<string | null>(null);
@@ -52,11 +49,10 @@ export function MySessions() {
     setLoading(true);
     setError('');
 
-    Promise.all([getSessions(filter), getMentors()])
-      .then(([sessionData, mentorData]) => {
+    getSessions(filter)
+      .then((sessionData) => {
         if (!active) return;
         setSessions(sessionData.sessions);
-        setMentors(mentorData.mentors);
       })
       .catch((err: Error) => {
         if (active) setError(err.message);
@@ -131,8 +127,6 @@ export function MySessions() {
       {!loading && sessions.length > 0 ? (
         <div className="grid gap-4 md:grid-cols-2">
           {sessions.map((session) => {
-            const mentor = mentors.find((item) => item.id === session.mentorId);
-
             return (
               <article
                 key={session.id}
@@ -145,12 +139,12 @@ export function MySessions() {
                     </h2>
 
                     <p className="mt-2 text-sm text-muted">
-                      With {mentor?.name ?? 'Unavailable mentor'}
+                      With {session.mentorName ?? 'Unavailable mentor'}
                     </p>
 
-                    {mentor && (
+                    {session.mentorRole && (
                       <p className="mt-1 text-xs text-muted">
-                        {mentor.role}
+                        {session.mentorRole}
                       </p>
                     )}
                   </div>
@@ -210,9 +204,9 @@ export function MySessions() {
                   </div>
                 )}
 
-                {mentor && session.status === 'Completed' && (
+                {session.status === 'Completed' && (
                   <Link
-                    to={`/mentorship/mentors/${mentor.id}/book`}
+                    to={`/mentorship/mentors/${session.mentorId}/book`}
                     className="mt-5 inline-block text-sm font-semibold text-primary hover:underline"
                   >
                     Book another session

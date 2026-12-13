@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   bookMentor,
   getMentorAvailability,
-  getMentors,
+  getMentorById,
   getRewards,
   initiatePayment,
   submitPayHereForm,
@@ -46,9 +46,11 @@ export function BookSession() {
         if (!active) return;
         setAllSlots(data.allSlots);
         setBookedTimes(data.bookedTimes);
-        if (data.bookedTimes.includes(time)) {
-          setTime('');
-        }
+        setTime((prev) =>
+          data.bookedTimes.includes(prev) || !data.allSlots.includes(prev)
+            ? ''
+            : prev,
+        );
       })
       .catch(() => {
         if (active) setBookedTimes([]);
@@ -57,18 +59,26 @@ export function BookSession() {
     return () => {
       active = false;
     };
-  }, [mentorId, date, time]);
+  }, [mentorId, date]);
 
   useEffect(() => {
+    if (!mentorId) {
+      setMentor(null);
+      setLoading(false);
+      return;
+    }
+
     let active = true;
     setLoading(true);
 
-    Promise.all([getMentors(), getRewards()])
+    Promise.all([getMentorById(mentorId), getRewards()])
       .then(([mentorData, rewardData]) => {
         if (!active) return;
-        const found =
-          mentorData.mentors.find((item) => item.id === mentorId) ?? null;
+        const found = mentorData.mentor ?? null;
         setMentor(found);
+        if (found?.availabilitySlots) {
+          setAllSlots(found.availabilitySlots);
+        }
         const topReward = rewardData.availableRewards[0];
         setDiscountPct(topReward ? topReward.discountPct : 0);
       })
