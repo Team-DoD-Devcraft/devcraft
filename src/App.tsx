@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
+import { MentorshipRoutes } from './modules/mentorship/MentorshipRoutes';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { MotionConfig } from 'framer-motion';
 import { Toaster } from 'sonner';
@@ -20,6 +21,22 @@ import { CommunityMyPage } from './modules/blogs-community/pages/CommunityMyPage
 import { CommunityChatPage } from './modules/blogs-community/pages/CommunityChatPage';
 import { CommunityCreatePage } from './modules/blogs-community/pages/CommunityCreatePage';
 
+// Feature 01: Guided Coding Workspace
+import { GuidedCatalogPage, WorkspacePage } from './modules/guided';
+
+// Module 01: Theory Dojo (lazy-loaded + ErrorBoundary isolated inside TheoryDojoRoutes)
+const TheoryDojoRoutes = lazy(() => import('./modules/theory-dojo/TheoryDojoRoutes'));
+
+const ArenaRoutes = lazy(() => import('./modules/arena-simulator/ArenaRoutes'));
+
+function ArenaFeature({ leaderboard = false }: { leaderboard?: boolean }) {
+  return (
+    <Suspense fallback={<div className="p-8 text-sm text-muted">Loading challenges and rankings...</div>}>
+      <ArenaRoutes leaderboard={leaderboard} />
+    </Suspense>
+  );
+}
+
 export function App() {
   return (
     <MotionConfig reducedMotion="user">
@@ -39,25 +56,43 @@ export function App() {
             <Route path="/dashboard" element={<LaunchpadDashboard />} />
             <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
 
-            {/* Feature Modules - Handled by ComingSoon until each member connects their module */}
-            <Route path="/theory-dojo/*" element={<ComingSoon />} />
-            <Route path="/guided/*" element={<ComingSoon />} />
-            <Route path="/guided-workspace" element={<ComingSoon />} />
-            <Route path="/arena/*" element={<ComingSoon />} />
-            <Route path="/debug-arena" element={<ComingSoon />} />
+
+            {/* Blog Module */}
             <Route path="/blogs" element={<BlogExplorePage />} />
             <Route path="/blogs/write" element={<BlogWritePage />} />
             <Route path="/blogs/mine" element={<BlogMyPage />} />
             <Route path="/blogs/saved" element={<BlogSavedPage />} />
             <Route path="/blogs/:slug" element={<BlogArticlePage />} />
+
+            {/* Feature 01: Guided Coding Workspace */}
+            <Route path="/guided" element={<GuidedCatalogPage />} />
+            <Route path="/guided/:projectId/workspace" element={<WorkspacePage />} />
+            <Route path="/guided/*" element={<Navigate to="/guided" replace />} />
+            <Route path="/workspace" element={<Navigate to="/guided/mern-task-manager/workspace" replace />} />
+            <Route path="/guided-workspace" element={<Navigate to="/guided" replace />} />
+
+            {/* Module 01: Theory Dojo */}
+            <Route
+              path="/theory-dojo/*"
+              element={
+                <Suspense fallback={<div className="p-8 text-sm text-muted">Loading Theory Dojo...</div>}>
+                  <TheoryDojoRoutes />
+                </Suspense>
+              }
+            />
+
+            {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
+            <Route path="/arena/*" element={<ArenaFeature />} />
+            <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
+
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community" element={<CommunityExplorePage />} />
             <Route path="/community/mine" element={<CommunityMyPage />} />
             <Route path="/community/chat" element={<CommunityChatPage />} />
             <Route path="/community/create" element={<CommunityCreatePage />} />
             <Route path="/community/*" element={<ComingSoon />} />
-            <Route path="/mentorship/*" element={<ComingSoon />} />
-            <Route path="/leaderboard/*" element={<ComingSoon />} />
+            <Route path="/mentorship/*" element={<MentorshipRoutes />} />
+            <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
 
             {/* Utility Pages */}
             <Route path="/settings" element={<ComingSoon />} />

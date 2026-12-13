@@ -144,14 +144,22 @@ devcraft/
    npm install
    ```
 
-3. Launch the development server:
+3. Configure environment variables:
+   ```bash
+   cp .env.example .env
+   ```
+   Update `.env` with your local service URLs (for example `VITE_THEORY_DOJO_API_URL=http://localhost:5001/api`). Never commit `.env` files with real credentials.
+
+4. Launch the development server:
    ```bash
    npm run dev
    ```
    Access the application at `http://localhost:5173`.
 
-4. Execute production bundle compilation:
+5. Run type checks, linting, and production build:
    ```bash
+   npx tsc --noEmit
+   npm run lint
    npm run build
    ```
 
