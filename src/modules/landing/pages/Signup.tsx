@@ -10,34 +10,35 @@ import {
   FileTextIcon,
   GithubIcon,
   GraduationCapIcon,
-  KeyRoundIcon,
   LockIcon,
   MailIcon,
   PhoneIcon,
-  ShieldCheckIcon,
   UploadCloudIcon,
   UserIcon,
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
 import {
+  findMentorApplicationByToken,
   parseUserFromInput,
   registerAccount,
   submitMentorApplication,
-  verifyMentorCode,
   type UserRole,
 } from "../../../utils/auth";
-
-type MentorStep = "apply" | "submitted" | "verify";
 
 export function Signup() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const rawRedirect = searchParams.get("redirect");
+  const inviteToken = searchParams.get("invite") || "";
+  const approvedApplication = inviteToken
+    ? findMentorApplicationByToken(inviteToken)
+    : null;
+
   const hasExplicitRedirect = Boolean(rawRedirect && rawRedirect.startsWith("/"));
   const redirectQuery = hasExplicitRedirect ? `?redirect=${encodeURIComponent(rawRedirect!)}` : "";
 
   const [role, setRole] = useState<UserRole>("student");
-  const [mentorStep, setMentorStep] = useState<MentorStep>("apply");
+  const [mentorSubmitted, setMentorSubmitted] = useState(false);
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -49,7 +50,6 @@ export function Signup() {
   const [mentorTitle, setMentorTitle] = useState("");
   const [mentorSkills, setMentorSkills] = useState("");
   const [cvFile, setCvFile] = useState<{ name: string; size: number } | null>(null);
-  const [verificationCode, setVerificationCode] = useState("");
 
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
@@ -63,9 +63,7 @@ export function Signup() {
   function handleRoleChange(nextRole: UserRole) {
     setRole(nextRole);
     setError("");
-    if (nextRole === "mentor") {
-      setMentorStep("apply");
-    }
+    setMentorSubmitted(false);
   }
 
   function handleCvChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -120,46 +118,157 @@ export function Signup() {
       cvFileSize: cvFile.size,
     });
 
-    setMentorStep("submitted");
+    setMentorSubmitted(true);
   }
 
-  function handleMentorVerifySubmit(event: React.FormEvent<HTMLFormElement>) {
+  function handleInvitedMentorSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
+
+    if (!approvedApplication) {
+      setError("This mentor invite link is invalid or has not been approved.");
+      return;
+    }
 
     if (password !== confirmPassword) {
       setError("Passwords do not match. Please re-enter your password.");
       return;
     }
 
-    const result = verifyMentorCode(email, verificationCode);
-    if (!result.valid || !result.application) {
-      setError(result.error || "Verification failed.");
-      return;
-    }
-
-    const app = result.application;
-    const fullName = `${app.firstName} ${app.lastName}`.trim();
-    const baseUser = parseUserFromInput(app.email, fullName, "mentor");
+    const fullName = `${approvedApplication.firstName} ${approvedApplication.lastName}`.trim();
+    const baseUser = parseUserFromInput(approvedApplication.email, fullName, "mentor");
 
     registerAccount({
       ...baseUser,
-      lastName: app.lastName,
-      contactNumber: app.contactNumber,
-      title: app.title,
-      skills: app.skills,
+      lastName: approvedApplication.lastName,
+      contactNumber: approvedApplication.contactNumber,
+      title: approvedApplication.title,
+      skills: approvedApplication.skills,
     });
     navigate(getDestination("mentor"));
   }
 
   function handleGithubSignup() {
-    registerAccount(parseUserFromInput("github-user@devcraft.io", undefined, role));
-    navigate(getDestination(role));
+    registerAccount(parseUserFromInput("github-user@devcraft.io", undefined, "student"));
+    navigate(getDestination("student"));
   }
 
   function handleGoogleSignup() {
-    registerAccount(parseUserFromInput("google-user@gmail.com", undefined, role));
-    navigate(getDestination(role));
+    registerAccount(parseUserFromInput("google-user@gmail.com", undefined, "student"));
+    navigate(getDestination("student"));
+  }
+
+  // Dedicated Mentor Account Creation view when opened via the emailed Admin Panel link
+  if (inviteToken) {
+    return (
+      <AuthLayout
+        mode="signup"
+        title="Create mentor account"
+        subtitle="Your CV was approved by the Admin Panel. Set your password to finish creating your mentor account."
+      >
+        {!approvedApplication ? (
+          <div className="space-y-4 rounded-2xl border border-red-200 bg-red-50 p-5 text-xs text-red-700">
+            <p className="font-semibold">Invalid or expired mentor invite link.</p>
+            <p>
+              Please submit your CV on the Create Account page and wait for the Admin Panel to
+              email your account creation link.
+            </p>
+            <Link
+              to="/signup"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-white hover:bg-brand-hover"
+            >
+              Go to Create Account
+              <ArrowRightIcon className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        ) : (
+          <form onSubmit={handleInvitedMentorSubmit} className="space-y-4">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs">
+              <p className="font-semibold text-emerald-800">
+                Approved Mentor: {approvedApplication.firstName} {approvedApplication.lastName}
+              </p>
+              <p className="mt-1 text-emerald-700">
+                {approvedApplication.email} · {approvedApplication.title}
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="invite-password" className="block text-xs font-semibold text-ink">
+                Password
+              </label>
+              <div className="relative mt-1.5">
+                <LockIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <input
+                  id="invite-password"
+                  type={showPassword ? "text" : "password"}
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (error) setError("");
+                  }}
+                  placeholder="Create a password (min 6 chars)"
+                  className="w-full rounded-xl border border-line bg-white py-3 pl-10 pr-10 text-sm text-ink placeholder:text-muted/60 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                >
+                  {showPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="invite-confirm-password" className="block text-xs font-semibold text-ink">
+                Re-enter password
+              </label>
+              <div className="relative mt-1.5">
+                <LockIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
+                <input
+                  id="invite-confirm-password"
+                  type={showConfirmPassword ? "text" : "password"}
+                  required
+                  minLength={6}
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value);
+                    if (error) setError("");
+                  }}
+                  placeholder="Confirm your password"
+                  className="w-full rounded-xl border border-line bg-white py-3 pl-10 pr-10 text-sm text-ink placeholder:text-muted/60 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                >
+                  {showConfirmPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+                </button>
+              </div>
+            </div>
+
+            {error && (
+              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+                {error}
+              </p>
+            )}
+
+            <button
+              type="submit"
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-hover"
+            >
+              Create mentor account
+              <ArrowRightIcon className="h-4 w-4" />
+            </button>
+          </form>
+        )}
+      </AuthLayout>
+    );
   }
 
   return (
@@ -168,7 +277,7 @@ export function Signup() {
       title="Create account"
       subtitle={
         role === "mentor"
-          ? "Mentors must submit a CV for admin qualification review before creating an account."
+          ? "Submit your CV for admin review. Once qualified, your Create Account link will be emailed to you."
           : "Join developers learning the MERN stack by building real projects."
       }
     >
@@ -224,7 +333,7 @@ export function Signup() {
             </div>
             <span className="mt-2 text-sm font-semibold text-ink">Mentor</span>
             <span className="mt-0.5 text-[11px] leading-snug text-muted">
-              Requires CV review & verification
+              Submit CV for admin approval
             </span>
           </button>
         </div>
@@ -428,41 +537,10 @@ export function Signup() {
         </>
       )}
 
-      {/* MENTOR SIGNUP FLOW: STEP 1 (CV UPLOAD) -> ADMIN REVIEW -> STEP 2 (VERIFY CODE) */}
+      {/* MENTOR SIGNUP FLOW: SUBMIT CV -> ADMIN PANEL EMAILS CREATE ACCOUNT LINK */}
       {role === "mentor" && (
         <>
-          <div className="mb-5 grid grid-cols-2 gap-2 rounded-xl border border-line bg-subtle p-1">
-            <button
-              type="button"
-              onClick={() => {
-                setMentorStep("apply");
-                setError("");
-              }}
-              className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                mentorStep === "apply" || mentorStep === "submitted"
-                  ? "bg-white text-ink shadow-sm"
-                  : "text-muted hover:text-ink"
-              }`}
-            >
-              1. Submit CV
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMentorStep("verify");
-                setError("");
-              }}
-              className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                mentorStep === "verify"
-                  ? "bg-white text-ink shadow-sm"
-                  : "text-muted hover:text-ink"
-              }`}
-            >
-              2. Enter Verification Code
-            </button>
-          </div>
-
-          {mentorStep === "apply" && (
+          {!mentorSubmitted ? (
             <form onSubmit={handleMentorCvSubmit} className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
@@ -540,14 +618,13 @@ export function Signup() {
 
               <div>
                 <label htmlFor="mentor-title" className="block text-xs font-semibold text-ink">
-                  Role / Title
+                  Role / Title <span className="font-normal text-muted">(optional)</span>
                 </label>
                 <div className="relative mt-1.5">
                   <BriefcaseIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
                   <input
                     id="mentor-title"
                     type="text"
-                    required
                     value={mentorTitle}
                     onChange={(e) => setMentorTitle(e.target.value)}
                     placeholder="e.g. Senior Full-Stack Engineer"
@@ -593,7 +670,7 @@ export function Signup() {
                       <p className="text-[11px] text-muted">
                         {cvFile
                           ? `${Math.max(1, Math.round(cvFile.size / 1024))} KB • Ready for admin review`
-                          : "Admin will review your qualifications and email a verification code"}
+                          : "Admin will review your CV and email your Create Account link"}
                       </p>
                     </div>
                   </div>
@@ -624,9 +701,7 @@ export function Signup() {
                 <ArrowRightIcon className="h-4 w-4" />
               </button>
             </form>
-          )}
-
-          {mentorStep === "submitted" && (
+          ) : (
             <div className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5">
               <div className="flex items-start gap-3">
                 <CheckCircle2Icon className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
@@ -634,9 +709,9 @@ export function Signup() {
                   <h3 className="text-sm font-bold text-ink">CV Submitted for Admin Review</h3>
                   <p className="mt-1 text-xs leading-relaxed text-muted">
                     We sent <span className="font-semibold text-ink">{cvFile?.name}</span> to the
-                    DevCraft Admin Panel. Once your qualifications are verified, an email with your{" "}
-                    <span className="font-semibold text-ink">verification code</span> will be sent
-                    to <span className="font-semibold text-ink">{email}</span>.
+                    DevCraft Admin Panel. Once your qualifications are approved, your{" "}
+                    <span className="font-semibold text-ink">Create Account link</span> will be
+                    sent to <span className="font-semibold text-ink">{email}</span>.
                   </p>
                 </div>
               </div>
@@ -644,141 +719,13 @@ export function Signup() {
               <div className="flex flex-col gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => setMentorStep("verify")}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-white hover:bg-brand-hover"
+                  onClick={() => setMentorSubmitted(false)}
+                  className="flex w-full items-center justify-center rounded-xl border border-line bg-white px-4 py-2.5 text-xs font-semibold text-ink hover:bg-subtle"
                 >
-                  <KeyRoundIcon className="h-3.5 w-3.5" />
-                  I have my verification code
+                  Submit another application
                 </button>
-                <Link
-                  to="/admin/mentors"
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-xs font-semibold text-ink hover:bg-subtle"
-                >
-                  <ShieldCheckIcon className="h-3.5 w-3.5 text-brand" />
-                  Open Admin Review Panel
-                </Link>
               </div>
             </div>
-          )}
-
-          {mentorStep === "verify" && (
-            <form onSubmit={handleMentorVerifySubmit} className="space-y-4">
-              <div>
-                <label htmlFor="verify-email" className="block text-xs font-semibold text-ink">
-                  Application email address
-                </label>
-                <div className="relative mt-1.5">
-                  <MailIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-                  <input
-                    id="verify-email"
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (error) setError("");
-                    }}
-                    placeholder="you@example.com"
-                    className="w-full rounded-xl border border-line bg-white py-3 pl-10 pr-4 text-sm text-ink placeholder:text-muted/60 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="verify-code" className="block text-xs font-semibold text-ink">
-                  Verification code (from admin email)
-                </label>
-                <div className="relative mt-1.5">
-                  <KeyRoundIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-                  <input
-                    id="verify-code"
-                    type="text"
-                    required
-                    value={verificationCode}
-                    onChange={(e) => {
-                      setVerificationCode(e.target.value);
-                      if (error) setError("");
-                    }}
-                    placeholder="e.g. DC-482910"
-                    className="w-full rounded-xl border border-line bg-white py-3 pl-10 pr-4 font-mono text-sm uppercase text-ink placeholder:font-sans placeholder:normal-case placeholder:text-muted/60 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="mentor-password" className="block text-xs font-semibold text-ink">
-                  Password
-                </label>
-                <div className="relative mt-1.5">
-                  <LockIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-                  <input
-                    id="mentor-password"
-                    type={showPassword ? "text" : "password"}
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (error) setError("");
-                    }}
-                    placeholder="Create a password (min 6 chars)"
-                    className="w-full rounded-xl border border-line bg-white py-3 pl-10 pr-10 text-sm text-ink placeholder:text-muted/60 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
-                  >
-                    {showPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label htmlFor="mentor-confirm-password" className="block text-xs font-semibold text-ink">
-                  Re-enter password
-                </label>
-                <div className="relative mt-1.5">
-                  <LockIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" />
-                  <input
-                    id="mentor-confirm-password"
-                    type={showConfirmPassword ? "text" : "password"}
-                    required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => {
-                      setConfirmPassword(e.target.value);
-                      if (error) setError("");
-                    }}
-                    placeholder="Confirm your password"
-                    className="w-full rounded-xl border border-line bg-white py-3 pl-10 pr-10 text-sm text-ink placeholder:text-muted/60 focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword((prev) => !prev)}
-                    aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
-                  >
-                    {showConfirmPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
-                  </button>
-                </div>
-              </div>
-
-              {error && (
-                <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
-                  {error}
-                </p>
-              )}
-
-              <button
-                type="submit"
-                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-hover"
-              >
-                Verify & Create Mentor Account
-                <ArrowRightIcon className="h-4 w-4" />
-              </button>
-            </form>
           )}
         </>
       )}
@@ -788,14 +735,6 @@ export function Signup() {
         <Link to={`/login${redirectQuery}`} className="font-semibold text-brand hover:underline">
           Log in
         </Link>
-        {role === "mentor" && (
-          <>
-            {" · "}
-            <Link to="/admin/mentors" className="font-semibold text-ink hover:underline">
-              Admin Panel
-            </Link>
-          </>
-        )}
       </p>
     </AuthLayout>
   );
