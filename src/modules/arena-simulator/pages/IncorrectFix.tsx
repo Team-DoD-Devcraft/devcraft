@@ -5,26 +5,36 @@ import { useChallenge } from '../hooks/useChallenge';
 import { useCountdown } from '../hooks/useCountdown';
 import { ResultCard } from '../components/ResultCard';
 import { Button } from '../components/ui/Button';
-import { Badge, DifficultyBadge, SampleBadge } from '../components/ui/Badge';
+import { Badge, DifficultyBadge } from '../components/ui/Badge';
 import { Hearts } from '../components/ui/Hearts';
 import { Reveal } from '../../../components/ui/Reveal';
 import { MAX_LIVES, formatClock } from '../utils/arena';
 
 export function IncorrectFix() {
   const challenge = useChallenge();
-  const { attempt, resumeAttempt } = useArena();
+  const { attempt, lastAttempt, resumeAttempt } = useArena();
   const navigate = useNavigate();
   const running = attempt && challenge && attempt.challengeId === challenge.id && attempt.status === 'incorrect';
   const remaining = useCountdown(running ? attempt.deadline : null);
+
   if (!challenge) return <Navigate to="/arena" replace />;
   if (!running) return <Navigate to={`/arena/${challenge.id}`} replace />;
 
-  const { failure } = challenge;
+  const feedback = attempt.feedback ?? lastAttempt?.feedback;
+  const summary = feedback?.summary || 'Submitted fix did not pass all hidden behavioral tests.';
+  const failedTests = feedback?.failedTests ?? [];
+  const compilerErrors = feedback?.diagnostics.compilerErrors ?? [];
+  const terminalLogs = feedback?.diagnostics.terminalLogs ?? [];
+  const browserLogs = feedback?.diagnostics.browserLogs ?? [];
+
+  const handleResume = async (withHint = false) => {
+    await resumeAttempt();
+    navigate(`/arena/${challenge.id}/session`, { state: { hint: withHint }, replace: true });
+  };
 
   return (
     <div>
       <div className="mb-6 flex flex-col items-center text-center">
-        <SampleBadge />
         <p className="mt-3 text-2xl font-bold text-ink">{challenge.title}</p>
         <div className="mt-2 flex gap-2">
           <Badge tone={challenge.tech === 'React' ? 'react' : 'ok'}>{challenge.tech}</Badge>
@@ -38,23 +48,42 @@ export function IncorrectFix() {
       <ResultCard tone="bad" icon={XIcon} solidIcon title="Incorrect Fix">
         <Reveal>
           <p role="alert" className="rounded-xl border border-bad-100 bg-bad-50 px-4 py-3 text-center font-medium text-bad-700">
-            {failure.message}
+            {summary}
           </p>
         </Reveal>
 
         <Reveal delay={0.05}>
-          <div className="rounded-2xl border border-line bg-canvas/60 p-5">
-            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-muted">Test output</p>
-            <div className="mt-3 grid gap-4 sm:grid-cols-2 sm:divide-x sm:divide-line">
-              <div>
-                <p className="text-sm text-muted">{failure.expectedLabel}</p>
-                <p className="mt-1 font-mono text-2xl font-bold text-ok-700">{failure.expectedValue}</p>
+          <div className="rounded-2xl border border-line bg-canvas/60 p-5 space-y-3">
+            <p className="font-mono text-xs font-semibold uppercase tracking-wider text-muted">
+              Evaluation diagnostics ({feedback?.passedTests ?? 0} / {feedback?.totalTests ?? 0} passed)
+            </p>
+            {compilerErrors.length > 0 && (
+              <div className="rounded-xl bg-navy-950 p-3 font-mono text-xs text-bad-300 space-y-1">
+                {compilerErrors.map((err, i) => (
+                  <p key={`ce-${i}`}>{err}</p>
+                ))}
               </div>
-              <div className="sm:pl-6">
-                <p className="text-sm text-muted">Actual result</p>
-                <p className="mt-1 font-mono text-2xl font-bold text-bad-600">{failure.actualValue}</p>
+            )}
+            {failedTests.length > 0 && (
+              <ul className="space-y-2 text-sm">
+                {failedTests.map(ft => (
+                  <li key={ft.testId} className="rounded-xl border border-bad-100 bg-white p-3">
+                    <p className="font-semibold text-ink">{ft.description}</p>
+                    <p className="mt-1 font-mono text-xs text-bad-700">{ft.message}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {(terminalLogs.length > 0 || browserLogs.length > 0) && (
+              <div className="rounded-xl bg-navy-950 p-3 font-mono text-xs text-syntax-base space-y-1">
+                {terminalLogs.map((line, i) => (
+                  <p key={`t-${i}`}>[terminal] {line}</p>
+                ))}
+                {browserLogs.map((line, i) => (
+                  <p key={`b-${i}`} className="text-warn-300">[browser] {line}</p>
+                ))}
               </div>
-            </div>
+            )}
           </div>
         </Reveal>
 
@@ -85,18 +114,14 @@ export function IncorrectFix() {
         </div>
 
         <div className="grid gap-3 pt-2 sm:grid-cols-2">
-          <Button onClick={resumeAttempt} size="lg">
+          <Button onClick={() => void handleResume(false)} size="lg">
             Try Again
           </Button>
-          <Button
-            onClick={() => { resumeAttempt(); navigate(`/arena/${challenge.id}/session`, { state: { hint: true }, replace: true }); }}
-            variant="outline"
-            size="lg">
-
+          <Button onClick={() => void handleResume(true)} variant="outline" size="lg">
             View Hint
           </Button>
         </div>
       </ResultCard>
-    </div>);
-
+    </div>
+  );
 }

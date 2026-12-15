@@ -2,9 +2,8 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRightIcon, ChartNoAxesColumnIcon, CircleCheckIcon, HouseIcon, StarIcon, TrophyIcon } from 'lucide-react';
 import { useArena } from '../hooks/useArena';
-import { challenges } from '../data/challenges';
 import { Button } from '../components/ui/Button';
-import { Badge, DifficultyBadge, SampleBadge } from '../components/ui/Badge';
+import { Badge, DifficultyBadge } from '../components/ui/Badge';
 import { CountUp } from '../components/ui/CountUp';
 import { LevelBar } from '../components/ui/LevelProgress';
 import { Reveal } from '../../../components/ui/Reveal';
@@ -13,30 +12,29 @@ import { TechMark } from '../components/ui/TechMark';
 import { levelInfo } from '../utils/arena';
 
 export function ArenaAfterCompletion() {
-  const { profile, lastRun, completedIds } = useArena();
+  const { challenges, profile, lastRun, completedIds } = useArena();
   const info = levelInfo(profile.totalXp);
-  const solved = lastRun ? challenges.find((c) => c.id === lastRun.challengeId) : undefined;
-  const next = challenges.find((c) => !completedIds.includes(c.id));
+  const solved = lastRun ? challenges.find(c => c.id === lastRun.challengeId) : undefined;
+  const next = challenges.find(c => !completedIds.includes(c.id));
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-4xl font-extrabold tracking-tight text-ink">Your next step starts here</h2>
-          {solved && lastRun &&
-          <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-ok-100 bg-ok-50 px-3 py-1.5 text-sm font-semibold text-ok-700">
+          {solved && lastRun && (
+            <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-ok-100 bg-ok-50 px-3 py-1.5 text-sm font-semibold text-ok-700">
               <CircleCheckIcon className="h-4 w-4 fill-ok-600 text-white" aria-hidden="true" />
               {solved.title} completed
               {lastRun.xpEarned > 0 && <span className="font-mono">• +{lastRun.xpEarned} XP added</span>}
             </p>
-          }
+          )}
           <p className="mt-3 text-muted">
-            {solved ?
-            `Great job, ${profile.firstName}! You fixed the bug${lastRun?.xpEarned ? ` and earned ${lastRun.xpEarned} XP` : ''}. Keep going to strengthen your skills.` :
-            'Keep solving challenges to strengthen your debugging skills.'}
+            {solved
+              ? `Great job, ${profile.firstName}! You fixed the bug${lastRun?.xpEarned ? ` and earned ${lastRun.xpEarned} XP` : ''}. Keep going to strengthen your skills.`
+              : 'Keep solving challenges to strengthen your debugging skills.'}
           </p>
         </div>
-        <SampleBadge />
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
@@ -44,7 +42,7 @@ export function ArenaAfterCompletion() {
           <StatTile icon={StarIcon} label="Total XP" value={<CountUp value={profile.totalXp} />} />
         </Reveal>
         <Reveal delay={0.05}>
-          <StatTile icon={ChartNoAxesColumnIcon} label="Global rank" value={`#${profile.rank}`} />
+          <StatTile icon={ChartNoAxesColumnIcon} label="Global rank" value={profile.rank ? `#${profile.rank}` : 'Unranked'} />
         </Reveal>
         <Reveal delay={0.1}>
           <StatTile icon={TrophyIcon} label="Challenges solved" value={<CountUp value={profile.solved} />} />
@@ -85,11 +83,11 @@ export function ArenaAfterCompletion() {
           <p className="mt-1 text-muted">
             {next ? 'Choose another challenge to practise a new concept.' : 'You have cleared every challenge in the arena. New ones land soon.'}
           </p>
-          {next &&
-          <Link
-            to={`/arena/${next.id}`}
-            className="group mt-6 flex flex-col gap-4 rounded-2xl border border-line p-5 transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-lift sm:flex-row sm:items-center">
-
+          {next && (
+            <Link
+              to={`/arena/${next.id}`}
+              className="group mt-6 flex flex-col gap-4 rounded-2xl border border-line p-5 transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-brand-200 hover:shadow-lift sm:flex-row sm:items-center"
+            >
               <TechMark tech={next.tech} />
               <div className="flex-1">
                 <p className="text-lg font-bold text-ink">{next.title}</p>
@@ -108,7 +106,7 @@ export function ArenaAfterCompletion() {
                 <ArrowRightIcon className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-1" aria-hidden="true" />
               </span>
             </Link>
-          }
+          )}
         </section>
       </Reveal>
 
@@ -120,6 +118,6 @@ export function ArenaAfterCompletion() {
           Back to Arena
         </Button>
       </div>
-    </div>);
-
+    </div>
+  );
 }

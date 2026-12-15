@@ -8,7 +8,8 @@ import {
   SettingsIcon,
   LogOutIcon,
 } from 'lucide-react';
-import { getStoredUser } from '../../utils/auth';
+import { clearStoredUser, getStoredUser } from '../../utils/auth';
+import { subscribeAccessToken } from '../../utils/accessToken';
 
 interface TopBarProps {
   onOpenMenu: () => void;
@@ -41,9 +42,11 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
 
   useEffect(() => {
     const sync = () => setStoredUser(getStoredUser());
+    const unsubscribe = subscribeAccessToken(sync);
     window.addEventListener('devcraft_user_changed', sync);
     window.addEventListener('storage', sync);
     return () => {
+      unsubscribe();
       window.removeEventListener('devcraft_user_changed', sync);
       window.removeEventListener('storage', sync);
     };
@@ -141,7 +144,10 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
                   </Link>
                   <Link
                     to="/login"
-                    onClick={() => setProfileDropdownOpen(false)}
+                    onClick={() => {
+                      clearStoredUser();
+                      setProfileDropdownOpen(false);
+                    }}
                     className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition-colors"
                   >
                     <LogOutIcon className="h-3.5 w-3.5 text-rose-500" />

@@ -1,14 +1,43 @@
 import { createContext } from 'react';
-import type { ArenaState } from '../utils/session';
-import type { Profile } from '../types/arena';
+import type {
+  Attempt,
+  Challenge,
+  CompletedRun,
+  LeaderboardPeriod,
+  Profile,
+  SessionAttemptDTO,
+  XpHistoryItem,
+} from '../types/arena';
 
-export interface ArenaContextValue extends ArenaState {
+export interface ArenaContextValue {
+  hydrating: boolean;
+  challenges: Challenge[];
+  challengesLoading: boolean;
+  challengesError: string | null;
+  authRequired: boolean;
+  authError: string | null;
+  attempt: Attempt | null;
+  lastRun: CompletedRun | null;
+  lastAttempt: SessionAttemptDTO | null;
+  completedIds: string[];
   profile: Profile;
-  startAttempt: (challengeId: string) => void;
-  updateCode: (code: string) => void;
+  xpHistory: XpHistoryItem[];
+  badges: Array<{ badgeKey: string; badgeName: string; threshold: number; earned: boolean; grantedAt: string | null }>;
+  submitting: boolean;
+  actionError: string | null;
+  serverClockOffsetMs: number;
+  clearActionError: () => void;
+  refreshCatalog: () => Promise<void>;
+  loadChallengeDetail: (slug: string) => Promise<Challenge | undefined>;
+  refreshProgress: () => Promise<void>;
+  loadLeaderboard: (period: LeaderboardPeriod['id'], limit?: number) => Promise<LeaderboardPeriod>;
+  startAttempt: (challengeId: string) => Promise<Attempt | null>;
+  updateCode: (code: string, filePath?: string) => void;
+  setActiveFilePath: (filePath: string) => void;
   resetCode: () => void;
-  submitFix: () => void;
-  resumeAttempt: () => void;
+  submitFix: () => Promise<void>;
+  surrenderAttempt: () => Promise<void>;
+  resumeAttempt: () => Promise<void>;
 }
 
 export const ArenaContext = createContext<ArenaContextValue | null>(null);
