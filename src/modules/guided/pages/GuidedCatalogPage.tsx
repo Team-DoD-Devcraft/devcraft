@@ -1,7 +1,9 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Search, SlidersHorizontal, ChevronLeft, ChevronRight, FolderArchive } from 'lucide-react';
 import { guidedProjectsList, GuidedProjectItem } from '../data/projectsData';
+import { fetchAllUserProgress, fetchGuidedProjects } from '../services/guidedApi';
+import { getStoredUser } from '../../../utils/auth';
 import { ProjectCard } from '../components/catalog/ProjectCard';
 import { ProjectDetailSidebar } from '../components/catalog/ProjectDetailSidebar';
 import { FilterPills } from '../components/catalog/FilterPills';
@@ -57,14 +59,64 @@ export const GuidedCatalogPage: React.FC = () => {
   const [filtersOpen, setFiltersOpen] = useState(true);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
+  // Catalog projects (start at 0% for new users, then merge per-user progress from backend)
+  const [projects, setProjects] = useState<GuidedProjectItem[]>(() =>
+    guidedProjectsList.map((p) => ({ ...p, completedSteps: 0 }))
+  );
+
+  useEffect(() => {
+    let active = true;
+
+    const loadCatalogWithProgress = async () => {
+      const user = getStoredUser();
+      const [catalog, progressRows] = await Promise.all([
+        fetchGuidedProjects(),
+        fetchAllUserProgress(),
+      ]);
+
+      if (!active) return;
+
+      const progressMap = new Map(
+        progressRows.map((row) => [row.projectSlug, row.completedSteps?.length ?? 0])
+      );
+
+      setProjects(
+        catalog.map((proj) => {
+          let completedCount = progressMap.get(proj.id) ?? 0;
+          if (progressRows.length === 0) {
+            try {
+              const localRaw = localStorage.getItem(
+                `devcraft_workspace_${user.email.toLowerCase()}_${proj.id}_completed`
+              );
+              if (localRaw) {
+                const parsed = JSON.parse(localRaw) as Record<string, boolean>;
+                completedCount = Object.values(parsed).filter(Boolean).length;
+              }
+            } catch {
+              // ignore storage errors
+            }
+          }
+          return { ...proj, completedSteps: completedCount };
+        })
+      );
+    };
+
+    loadCatalogWithProgress();
+    window.addEventListener('devcraft_user_changed', loadCatalogWithProgress);
+    return () => {
+      active = false;
+      window.removeEventListener('devcraft_user_changed', loadCatalogWithProgress);
+    };
+  }, []);
+
   // Selected project for right sidebar
   const [selectedProjectId, setSelectedProjectId] = useState<string>(guidedProjectsList[0].id);
 
   // Filtered list
   const filteredProjects = useMemo(() => {
     let list = isSavedView
-      ? guidedProjectsList.filter((p) => savedIds.has(p.id))
-      : guidedProjectsList;
+      ? projects.filter((p) => savedIds.has(p.id))
+      : projects;
 
     if (query.trim()) {
       const q = query.toLowerCase();
@@ -97,16 +149,16 @@ export const GuidedCatalogPage: React.FC = () => {
     else if (sort === 'steps') sorted.sort((a, b) => a.totalSteps - b.totalSteps);
 
     return sorted;
-  }, [isSavedView, savedIds, query, difficulty, tech, type, sort]);
+  }, [projects, isSavedView, savedIds, query, difficulty, tech, type, sort]);
 
   // Selected project object
   const selectedProject: GuidedProjectItem = useMemo(() => {
     return (
-      guidedProjectsList.find((p) => p.id === selectedProjectId) ||
+      projects.find((p) => p.id === selectedProjectId) ||
       filteredProjects[0] ||
-      guidedProjectsList[0]
+      projects[0]
     );
-  }, [selectedProjectId, filteredProjects]);
+  }, [projects, selectedProjectId, filteredProjects]);
 
   // Pagination (4 projects per page)
   const pageSize = 4;

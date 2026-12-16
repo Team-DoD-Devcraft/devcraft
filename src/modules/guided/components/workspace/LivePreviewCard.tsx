@@ -5,26 +5,118 @@ import { TestAssertion } from '../../types/guided.types';
 
 interface LivePreviewCardProps {
   checks: TestAssertion[];
+  projectId?: string;
+  projectTitle?: string;
+  previewPayload?: unknown;
 }
 
-interface MockTask {
+interface PreviewItem {
   id: string;
   title: string;
   completed: boolean;
 }
 
-const initialTasks: MockTask[] = [
-  { id: '1', title: 'Learn React Hooks', completed: true },
-  { id: '2', title: 'Build Express REST API', completed: true },
-  { id: '3', title: 'Design Database Schema', completed: false },
-  { id: '4', title: 'Write Documentation', completed: false },
-];
+const PROJECT_PREVIEW_CONFIG: Record<
+  string,
+  { endpoint: string; title: string; placeholder: string; items: PreviewItem[] }
+> = {
+  'mern-task-manager': {
+    endpoint: 'GET /api/tasks',
+    title: 'MERN Task Manager',
+    placeholder: 'Add new task...',
+    items: [
+      { id: '1', title: 'Learn React Hooks', completed: true },
+      { id: '2', title: 'Build Express REST API', completed: true },
+      { id: '3', title: 'Design MongoDB Schema', completed: false },
+    ],
+  },
+  'weather-app': {
+    endpoint: 'GET /api/cities',
+    title: 'Saved Cities Forecast',
+    placeholder: 'Add city (e.g. Colombo)...',
+    items: [
+      { id: '1', title: 'Colombo — 30°C Sunny', completed: true },
+      { id: '2', title: 'Kandy — 24°C Cloudy', completed: true },
+      { id: '3', title: 'Galle — 28°C Breeze', completed: false },
+    ],
+  },
+  'ecommerce-catalog': {
+    endpoint: 'GET /api/products',
+    title: 'MERN Storefront',
+    placeholder: 'Add product SKU...',
+    items: [
+      { id: '1', title: 'Mechanical Keyboard ($89)', completed: true },
+      { id: '2', title: 'USB-C Hub ($35)', completed: true },
+      { id: '3', title: 'Laptop Stand ($45)', completed: false },
+    ],
+  },
+  'realtime-chat': {
+    endpoint: 'GET /api/messages',
+    title: 'MERN Live Chat Room',
+    placeholder: 'Send message...',
+    items: [
+      { id: '1', title: 'Welcome to #mern-devs!', completed: true },
+      { id: '2', title: 'Socket.io connected', completed: true },
+      { id: '3', title: 'MongoDB history synced', completed: false },
+    ],
+  },
+  'rest-api-express': {
+    endpoint: 'GET /api/auth/me',
+    title: 'MERN Auth & Profile',
+    placeholder: 'Add protected claim...',
+    items: [
+      { id: '1', title: 'JWT Middleware Verified', completed: true },
+      { id: '2', title: 'Bcrypt Password Hash', completed: true },
+      { id: '3', title: 'Refresh Token Rotation', completed: false },
+    ],
+  },
+  'blog-platform': {
+    endpoint: 'GET /api/posts',
+    title: 'MERN Blog Feed',
+    placeholder: 'Publish article title...',
+    items: [
+      { id: '1', title: 'Intro to Mongoose Schemas', completed: true },
+      { id: '2', title: 'Express Error Handling', completed: true },
+      { id: '3', title: 'React Markdown Editor', completed: false },
+    ],
+  },
+  'analytics-dashboard': {
+    endpoint: 'GET /api/analytics',
+    title: 'MERN Analytics KPIs',
+    placeholder: 'Track metric event...',
+    items: [
+      { id: '1', title: 'Active Learners: 1,240', completed: true },
+      { id: '2', title: 'API Requests/min: 380', completed: true },
+      { id: '3', title: 'MongoDB Aggregation Ready', completed: false },
+    ],
+  },
+  'ai-image-generator': {
+    endpoint: 'GET /api/generations',
+    title: 'MERN AI Image Studio',
+    placeholder: 'Enter image prompt...',
+    items: [
+      { id: '1', title: 'Cyberpunk workspace neon', completed: true },
+      { id: '2', title: 'Minimalist MERN diagram', completed: true },
+      { id: '3', title: 'Rate limiter active', completed: false },
+    ],
+  },
+};
 
-export const LivePreviewCard: React.FC<LivePreviewCardProps> = ({ checks }) => {
+export const LivePreviewCard: React.FC<LivePreviewCardProps> = ({
+  checks,
+  projectId = 'mern-task-manager',
+  projectTitle,
+  previewPayload,
+}) => {
+  const config = PROJECT_PREVIEW_CONFIG[projectId] || PROJECT_PREVIEW_CONFIG['mern-task-manager'];
   const [tab, setTab] = useState<'preview' | 'api'>('preview');
-  const [tasks, setTasks] = useState<MockTask[]>(initialTasks);
+  const [tasks, setTasks] = useState<PreviewItem[]>(config.items);
   const [filter, setFilter] = useState<'All' | 'Pending' | 'Completed'>('All');
   const [newTaskTitle, setNewTaskTitle] = useState('');
+
+  React.useEffect(() => {
+    setTasks(config.items);
+  }, [config]);
 
   const allPassed = checks.every((c) => c.passed);
 
@@ -39,7 +131,7 @@ export const LivePreviewCard: React.FC<LivePreviewCardProps> = ({ checks }) => {
   const handleAddTask = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTaskTitle.trim()) return;
-    const newTask: MockTask = {
+    const newTask: PreviewItem = {
       id: Date.now().toString(),
       title: newTaskTitle.trim(),
       completed: false,
@@ -54,17 +146,20 @@ export const LivePreviewCard: React.FC<LivePreviewCardProps> = ({ checks }) => {
     );
   };
 
-  const jsonResponse = allPassed
-    ? JSON.stringify(
-        tasks.map((t) => ({
-          _id: `68f1c2d3${t.id}`,
-          title: t.title,
-          completed: t.completed,
-        })),
-        null,
-        2
-      )
-    : `{
+  const jsonResponse =
+    previewPayload !== undefined
+      ? JSON.stringify(previewPayload, null, 2)
+      : allPassed
+      ? JSON.stringify(
+          tasks.map((t) => ({
+            _id: `68f1c2d3${t.id}`,
+            title: t.title,
+            completed: t.completed,
+          })),
+          null,
+          2
+        )
+      : `{
   "message": "Waiting for GET /api/tasks route validation..."
 }`;
 
@@ -126,7 +221,7 @@ export const LivePreviewCard: React.FC<LivePreviewCardProps> = ({ checks }) => {
                   <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-brand text-white font-bold text-xs shadow-button">
                     ✓
                   </div>
-                  <h3 className="font-bold text-ink-900 text-xs">Task Manager</h3>
+                  <h3 className="font-bold text-ink-900 text-xs">{projectTitle || config.title}</h3>
                 </div>
 
                 <div className="flex gap-1 rounded-lg bg-canvas p-0.5 text-[11px] font-medium border border-line">
@@ -153,7 +248,7 @@ export const LivePreviewCard: React.FC<LivePreviewCardProps> = ({ checks }) => {
                   type="text"
                   value={newTaskTitle}
                   onChange={(e) => setNewTaskTitle(e.target.value)}
-                  placeholder="Add new task..."
+                  placeholder={config.placeholder}
                   className="flex-1 rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs text-ink-900 placeholder:text-ink-400 focus:border-brand focus:outline-none"
                 />
                 <button
@@ -205,7 +300,7 @@ export const LivePreviewCard: React.FC<LivePreviewCardProps> = ({ checks }) => {
         ) : (
           <div className="rounded-xl border border-line bg-navy-950 p-3 font-mono text-xs">
             <div className="mb-2 flex items-center justify-between text-[11px] text-white/60">
-              <span className="font-bold text-brand">GET /api/tasks</span>
+              <span className="font-bold text-brand">{config.endpoint}</span>
               <span className="text-emerald-400 font-semibold">Status: 200 OK</span>
             </div>
             <pre className="text-emerald-300 overflow-x-auto text-[11px] leading-relaxed">

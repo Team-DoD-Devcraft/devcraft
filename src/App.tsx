@@ -15,6 +15,7 @@ import { LaunchpadDashboard } from './pages/LaunchpadDashboard';
 
 // Feature 01: Guided Coding Workspace
 import { GuidedCatalogPage, WorkspacePage } from './modules/guided';
+import { GuidedErrorBoundary } from './modules/guided/components/GuidedErrorBoundary';
 
 // Module 01: Theory Dojo (lazy-loaded + ErrorBoundary isolated inside TheoryDojoRoutes)
 const TheoryDojoRoutes = lazy(() => import('./modules/theory-dojo/TheoryDojoRoutes'));
@@ -49,8 +50,22 @@ export function App() {
             <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
 
             {/* Feature 01: Guided Coding Workspace */}
-            <Route path="/guided" element={<GuidedCatalogPage />} />
-            <Route path="/guided/:projectId/workspace" element={<WorkspacePage />} />
+            <Route
+              path="/guided"
+              element={
+                <GuidedErrorBoundary>
+                  <GuidedCatalogPage />
+                </GuidedErrorBoundary>
+              }
+            />
+            <Route
+              path="/guided/:projectId/workspace"
+              element={
+                <GuidedErrorBoundary>
+                  <WorkspacePage />
+                </GuidedErrorBoundary>
+              }
+            />
             <Route path="/guided/*" element={<Navigate to="/guided" replace />} />
             <Route path="/workspace" element={<Navigate to="/guided/mern-task-manager/workspace" replace />} />
             <Route path="/guided-workspace" element={<Navigate to="/guided" replace />} />

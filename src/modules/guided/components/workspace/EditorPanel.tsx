@@ -1,7 +1,7 @@
-import React, { useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import React, { useEffect, useRef } from 'react';
+import { monaco } from '../../utils/monacoSetup';
 import { motion } from 'framer-motion';
-import { StepFile } from '../../types/guided.types';
+import { EditorDiagnostic, StepFile } from '../../types/guided.types';
 import { FileCode, Play, RefreshCw, Sparkles, Lock, Plus } from 'lucide-react';
 
 interface EditorPanelProps {
@@ -9,6 +9,7 @@ interface EditorPanelProps {
   activeFileName: string;
   activeFile: StepFile;
   code: string;
+  diagnostics?: EditorDiagnostic[];
   onCodeChange: (code: string) => void;
   onSelectFile: (fileName: string) => void;
   onReset: () => void;
@@ -23,6 +24,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   activeFileName,
   activeFile,
   code,
+  diagnostics = [],
   onCodeChange,
   onSelectFile,
   onReset,
@@ -31,7 +33,109 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
   locked = false,
   onUnlockRequest,
 }) => {
-  const editorRef = useRef<any>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const isSyncingRef = useRef(false);
+  const lockedRef = useRef(locked);
+  const onCodeChangeRef = useRef(onCodeChange);
+  const onRunRef = useRef(onRun);
+
+  lockedRef.current = locked;
+  onCodeChangeRef.current = onCodeChange;
+  onRunRef.current = onRun;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const editor = monaco.editor.create(container, {
+      value: code,
+      language: activeFile.language || 'javascript',
+      theme: 'vs-dark',
+      readOnly: locked || activeFile.readOnly || false,
+      minimap: { enabled: false },
+      fontSize: 13,
+      fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+      lineNumbers: 'on',
+      scrollBeyondLastLine: false,
+      automaticLayout: true,
+      tabSize: 2,
+      wordWrap: 'on',
+      padding: { top: 12, bottom: 12 },
+    });
+
+    editorRef.current = editor;
+
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
+      onRunRef.current();
+    });
+
+    const disposable = editor.onDidChangeModelContent(() => {
+      if (!isSyncingRef.current && !lockedRef.current) {
+        onCodeChangeRef.current(editor.getValue());
+      }
+    });
+
+    const resizeObserver = new ResizeObserver(() => {
+      editor.layout();
+    });
+    resizeObserver.observe(container);
+
+    // Ensure initial layout matches full container dimensions
+    requestAnimationFrame(() => {
+      editor.layout();
+    });
+
+    return () => {
+      resizeObserver.disconnect();
+      disposable.dispose();
+      editor.dispose();
+      editorRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+
+    const model = editor.getModel();
+    if (model) {
+      monaco.editor.setModelLanguage(model, activeFile.language || 'javascript');
+    }
+
+    if (editor.getValue() !== code) {
+      isSyncingRef.current = true;
+      editor.setValue(code);
+      isSyncingRef.current = false;
+    }
+
+    editor.updateOptions({
+      readOnly: locked || activeFile.readOnly || false,
+    });
+  }, [code, activeFile.language, activeFile.readOnly, locked]);
+
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+
+    const model = editor.getModel();
+    if (!model) return;
+
+    const markers = diagnostics.map((d) => ({
+      startLineNumber: Math.max(1, d.line),
+      startColumn: Math.max(1, d.column),
+      endLineNumber: Math.max(1, d.endLine ?? d.line),
+      endColumn: Math.max(2, d.endColumn ?? d.column + 12),
+      message: d.message,
+      severity:
+        d.severity === 'warning'
+          ? monaco.MarkerSeverity.Warning
+          : monaco.MarkerSeverity.Error,
+    }));
+
+    monaco.editor.setModelMarkers(model, 'devcraft-ast', markers);
+  }, [diagnostics, activeFileName]);
 
   const handleFormat = () => {
     if (editorRef.current) {
@@ -91,40 +195,15 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       </div>
 
       {/* Monaco Code Editor with Centered Lock Overlay */}
-      <div className="relative flex-1 overflow-hidden">
+      <div className="relative h-[520px] xl:h-[660px] shrink-0 overflow-hidden">
         {/* Editor Background (blurred and read-only if locked) */}
         <div
+          ref={containerRef}
+          style={{ height: '100%', width: '100%' }}
           className={`h-full w-full transition-all duration-200 ${
             locked ? 'pointer-events-none select-none opacity-40 blur-[2px]' : ''
           }`}
-        >
-          <Editor
-            height="100%"
-            language={activeFile.language || 'javascript'}
-            value={code}
-            theme="vs-dark"
-            onMount={(editor) => {
-              editorRef.current = editor;
-            }}
-            onChange={(val) => {
-              if (!locked) {
-                onCodeChange(val || '');
-              }
-            }}
-            options={{
-              readOnly: locked || activeFile.readOnly || false,
-              minimap: { enabled: false },
-              fontSize: 13,
-              fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-              lineNumbers: 'on',
-              scrollBeyondLastLine: false,
-              automaticLayout: true,
-              tabSize: 2,
-              wordWrap: 'on',
-              padding: { top: 12, bottom: 12 },
-            }}
-          />
-        </div>
+        />
 
         {/* Centered Dark Lock Card Overlay */}
         {locked && (
