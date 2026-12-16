@@ -1,0 +1,555 @@
+// @vitest-environment jsdom
+import type {} from 'vitest/jsdom';
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TopBar } from '../../../components/layout/TopBar';
+import { clearStoredUser, saveStoredUser } from '../../../utils/auth';
+import { getAccessToken, setAccessToken, TOKEN_STORAGE_KEY } from '../../../utils/accessToken';
+import { ArenaProvider } from '../contexts/ArenaProvider';
+import { useArena } from '../hooks/useArena';
+import { useCountdown } from '../hooks/useCountdown';
+import { Leaderboard } from '../pages/Leaderboard';
+import { arenaApi } from '../services/arenaApi';
+import type { BackendChallengeDetail } from '../services/arenaApi';
+import type { LeaderboardResponseDTO, ProgressDTO, SessionAttemptDTO, SessionDTO } from '../types/arena';
+
+interface TestSocket {
+  readAuth: () => unknown;
+  receive: (name: string, ...args: unknown[]) => void;
+  disconnect: ReturnType<typeof vi.fn>;
+  emit: ReturnType<typeof vi.fn>;
+}
+
+const { sockets } = vi.hoisted(() => ({ sockets: [] as TestSocket[] }));
+
+vi.mock('socket.io-client', () => ({
+  io: (_url: string, options: { auth: (callback: (auth: unknown) => void) => void }) => {
+    const listeners = new Map<string, (args?: unknown) => void>();
+    const socket = {
+      on: (name: string, callback: (args?: unknown) => void) => listeners.set(name, callback),
+      removeAllListeners: () => listeners.clear(),
+      disconnect: vi.fn(),
+      emit: vi.fn(),
+      readAuth: () => {
+        let credentials: unknown;
+        options.auth(auth => { credentials = auth; });
+        return credentials;
+      },
+      receive: (name: string, arg?: unknown) => listeners.get(name)?.(arg),
+    };
+    sockets.push(socket);
+    return socket;
+  },
+}));
+
+// Structurally valid test JWTs. The mocked backend decides acceptance.
+function token(subject: string, ttl = 3600) {
+  const claims = btoa(JSON.stringify({ sub: subject, exp: Math.floor(Date.now() / 1000) + ttl })).replace(/=+$/, '');
+  return ['eyJhbGciOiJFUzI1NiJ9', claims, 'fixture-signature'].join('.');
+}
+
+const challenge: BackendChallengeDetail = {
+  slug: 'counter', title: 'Counter challenge', displayOrder: 1,
+  revisionId: 'rev-1', revisionNumber: 1, technology: 'Node.js', difficulty: 'Beginner',
+  description: 'Fix the counter.', baseXP: 100, timeLimitSeconds: 60,
+  prompt: 'Return the next count.', expectedBehavior: ['Increment once'],
+  starterFiles: [{ path: 'index.js', content: 'return n' }], editablePaths: ['index.js'],
+  terminalLogs: [], browserLogs: [],
+};
+
+function session(fields: Partial<SessionDTO> & { serverTime?: string } = {}) {
+  const now = Date.now();
+  return {
+    id: 'session-a', userId: 'alice', challengeId: 'counter-id', challengeSlug: 'counter',
+    revisionId: 'rev-1', revisionNumber: 1, status: 'active', livesRemaining: 3,
+    baseXP: 100, timeLimitSeconds: 60, startedAt: new Date(now).toISOString(),
+    deadlineAt: new Date(now + 60_000).toISOString(), settledAt: null, stateVersion: 1,
+    currentFiles: challenge.starterFiles, winningAttemptId: null, xpAwarded: 0,
+    serverTime: new Date(now).toISOString(), challenge, attempts: [],
+    ...fields,
+  } satisfies SessionDTO & { serverTime: string; challenge: BackendChallengeDetail; attempts: SessionAttemptDTO[] };
+}
+
+function progress(userId: string, totalXp: number): ProgressDTO {
+  return {
+    userId, displayName: null, totalXp, arenaXp: totalXp, dailyXp: totalXp,
+    weeklyXp: totalXp, monthlyXp: totalXp, solved: Number(totalXp > 0),
+    solvedSlugs: totalXp ? ['counter'] : [], activeBadgeCount: Number(totalXp > 0),
+    badges: [], streakMilestones: [],
+  };
+}
+
+function board(xp = 100, rank = 2): LeaderboardResponseDTO {
+  return {
+    period: 'global', periodKey: 'all',
+    entries: [{ rank, userId: 'alice', displayName: 'Snapshot Alice', score: xp, xp }],
+    you: { rank, score: xp, xp }, totalEligible: 1, stale: false,
+    asOf: '2026-12-13T18:30:02.000Z', lastUpdatedAt: '2026-12-13T18:30:02.000Z',
+    nextUpdateAt: '2026-12-14T18:30:00.000Z', scheduleTimezone: 'Asia/Colombo',
+  };
+}
+
+function pendingResponse() {
+  let resolve: (value: Response) => void;
+  const promise = new Promise<Response>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+type RequestHandler = (request: {
+  path: string; url: URL; user: string; auth: string | null; init?: RequestInit;
+}) => Response | Promise<Response> | undefined;
+
+function mockBackend(tokens: Record<string, string>, custom?: RequestHandler) {
+  const network = vi.fn(async (input: string, init?: RequestInit) => {
+    const url = new URL(input);
+    const auth = new Headers(init?.headers).get('authorization');
+    const user = auth ? tokens[auth.slice(7)] : undefined;
+    if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 });
+    const path = url.pathname;
+    const response = custom?.({ path, url, user, auth, init });
+    if (response) return response;
+    switch (path) {
+      case '/api/auth/me': return Response.json({ subject: user, access: ['learner'] });
+      case '/api/v1/arena/challenges': return Response.json({ items: [challenge], nextCursor: null });
+      case '/api/v1/arena/challenges/counter': return Response.json(challenge);
+      case '/api/v1/arena/me/progress': return Response.json(progress(user, 0));
+      case '/api/v1/arena/me/xp': return Response.json({ items: [] });
+      case '/api/v1/arena/me/badges': return Response.json({ policyVersion: 1, badges: [] });
+      case '/api/v1/arena/sessions': return Response.json(session());
+      case '/api/v1/arena/sessions/active': return Response.json({ error: 'No session' }, { status: 404 });
+      case '/api/v1/leaderboards/global': return Response.json(board());
+      default: throw Error('Unexpected request for ' + path);
+    }
+  });
+  vi.stubGlobal('fetch', network);
+  return network;
+}
+
+function renderArena() {
+  return renderHook(useArena, { wrapper: ArenaProvider });
+}
+
+beforeEach(() => {
+  sockets.length = 0;
+  // Newer Node versions also expose storage globals. Use jsdom's per-test-origin stores.
+  vi.stubGlobal('localStorage', jsdom.window.localStorage);
+  vi.stubGlobal('sessionStorage', jsdom.window.sessionStorage);
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('Arena authentication', () => {
+  it('hydrates on startup and sends the shared bearer token in REST requests', async () => {
+    const alice = token('alice');
+    const network = mockBackend({ [alice]: 'alice' });
+    // The demo and a previously established central session use the same startup contract.
+    window.sessionStorage.setItem(TOKEN_STORAGE_KEY, alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.hydrating).toBe(false));
+    expect(result.current.authRequired).toBe(false);
+    expect(result.current.profile.subject).toBe('alice');
+    expect(result.current.challenges[0].title).toBe('Counter challenge');
+    expect(network.mock.calls.every(([, init]) =>
+      new Headers(init.headers).get('authorization') === 'Bearer ' + alice)).toBe(true);
+  });
+
+  it('stays signed out without a token and reacts to a central sign-in', async () => {
+    const alice = token('alice');
+    const network = mockBackend({ [alice]: 'alice' });
+    const { result } = renderArena();
+    expect(result.current.authRequired).toBe(true);
+    expect(result.current.challenges).toEqual([]);
+    await expect(arenaApi.getMyProgress()).rejects.toMatchObject({ status: 401 });
+    expect(network).not.toHaveBeenCalled();
+    expect(sockets).toHaveLength(0);
+
+    act(() => setAccessToken(alice));
+    await waitFor(() => expect(result.current.profile.subject).toBe('alice'));
+    expect(result.current.authRequired).toBe(false);
+  });
+
+  it('clears both storage locations and disconnects live sockets on repeated logout', async () => {
+    const alice = token('alice');
+    mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/active')) return Response.json(session());
+    });
+    setAccessToken(alice);
+    window.localStorage.setItem(TOKEN_STORAGE_KEY, alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.attempt?.sessionId).toBe('session-a'));
+    const oldSocket = sockets[0];
+    expect(oldSocket.readAuth()).toEqual({ token: alice });
+    oldSocket.receive('connect');
+    expect(oldSocket.emit).toHaveBeenCalledWith('session:join', { sessionId: 'session-a' }, expect.any(Function));
+
+    act(() => { clearStoredUser(); clearStoredUser(); });
+    expect(window.sessionStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
+    expect(window.localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
+    expect(getAccessToken()).toBeNull();
+    expect(result.current.authRequired).toBe(true);
+    expect(result.current.attempt).toBeNull();
+    expect(result.current.challenges).toEqual([]);
+    expect(oldSocket.disconnect).toHaveBeenCalledTimes(1);
+    expect(oldSocket.readAuth()).toEqual({ token: null });
+    await expect(arenaApi.getMyProgress()).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('drops in-flight private data and recovers only the new account session after a switch', async () => {
+    const alice = token('alice');
+    const bob = token('bob');
+    const previous = pendingResponse();
+    let holdAliceProgress = false;
+    const network = mockBackend({ [alice]: 'alice', [bob]: 'bob' }, ({ path, user }) => {
+      if (path.endsWith('/active') || path.endsWith('/session-bob')) return Response.json(session({ id: 'session-' + user, userId: user }));
+      if (path.endsWith('/me/progress')) {
+        if (holdAliceProgress && user === 'alice') return previous.promise;
+        return Response.json(progress(user, user === 'alice' ? 150 : 25));
+      }
+      if (path.endsWith('/me/xp')) return Response.json({ items: [{ id: 'xp-' + user, userId: user }] });
+      if (path.endsWith('/me/badges')) return Response.json({ badges: [{ badgeKey: user, earned: true }] });
+    });
+    saveStoredUser({ subject: 'alice', fullName: 'Alice private profile' });
+    setAccessToken(alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.attempt?.sessionId).toBe('session-alice'));
+    expect(result.current.profile.totalXp).toBe(150);
+    const oldSocket = sockets[0];
+    holdAliceProgress = true;
+    const inFlight = result.current.refreshProgress();
+
+    act(() => setAccessToken(bob));
+    expect(result.current.attempt).toBeNull();
+    expect(result.current.xpHistory).toEqual([]);
+    expect(result.current.badges).toEqual([]);
+    await waitFor(() => expect(result.current.attempt?.sessionId).toBe('session-bob'));
+    await act(async () => {
+      previous.resolve(Response.json(progress('alice', 999)));
+      await inFlight;
+    });
+
+    expect(result.current.profile).toMatchObject({ subject: 'bob', totalXp: 25 });
+    expect(result.current.profile.fullName).not.toBe('Alice private profile');
+    expect(result.current.xpHistory[0].id).toBe('xp-bob');
+    expect(result.current.badges[0].badgeKey).toBe('bob');
+    expect(oldSocket.disconnect).toHaveBeenCalledTimes(1);
+    expect(oldSocket.readAuth()).toEqual({ token: null });
+    const newSocket = sockets.at(-1);
+    expect(newSocket.readAuth()).toEqual({ token: bob });
+    act(() => {
+      newSocket.receive('connect');
+      newSocket.receive('connect');
+    });
+    await waitFor(() => expect(network.mock.calls.some(([url, init]) =>
+      url.endsWith('/session-bob') && new Headers(init.headers).get('authorization') === 'Bearer ' + bob)).toBe(true));
+  });
+
+  it('uses a refreshed token and ignores a late rejection for the previous credential', async () => {
+    const first = token('alice');
+    const refreshed = token('alice', 7200);
+    const rejected = pendingResponse();
+    let holdFirst = false;
+    mockBackend({ [first]: 'alice', [refreshed]: 'alice' }, ({ path, auth }) => {
+      if (path.endsWith('/active')) return Response.json(session());
+      if (path.endsWith('/me/progress') && holdFirst && auth === 'Bearer ' + first) return rejected.promise;
+    });
+    setAccessToken(first);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.attempt?.sessionId).toBe('session-a'));
+    const oldConnection = sockets[0];
+    holdFirst = true;
+    const inFlight = result.current.refreshProgress();
+
+    act(() => setAccessToken(refreshed));
+    await waitFor(() => expect(sockets.at(-1).readAuth()).toEqual({ token: refreshed }));
+    await act(async () => {
+      rejected.resolve(Response.json({ error: 'Unauthorized' }, { status: 401 }));
+      await inFlight;
+    });
+
+    expect(getAccessToken()).toBe(refreshed);
+    expect(result.current.authRequired).toBe(false);
+    expect(oldConnection.disconnect).toHaveBeenCalledTimes(1);
+    expect(oldConnection.readAuth()).toEqual({ token: null });
+
+    const currentConnection = sockets.at(-1);
+    act(() => currentConnection.receive('auth.expired'));
+    expect(getAccessToken()).toBeNull();
+    expect(result.current.attempt).toBeNull();
+    expect(currentConnection.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('responds to the shared demo token event and clears credentials via Sign Out', async () => {
+    const alice = token('alice');
+    const bob = token('bob');
+    mockBackend({ [alice]: 'alice', [bob]: 'bob' });
+    saveStoredUser({ subject: 'alice', fullName: 'Alice Private Name' });
+    function AccountStatus() {
+      const { profile } = useArena();
+      return <output>{profile.subject ?? 'Signed out'}</output>;
+    }
+    render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <TopBar onOpenMenu={() => undefined} />
+        <ArenaProvider><AccountStatus /></ArenaProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('Signed out')).toBeTruthy();
+
+    act(() => {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, alice);
+      window.dispatchEvent(new window.Event('devcraft_auth_token_changed'));
+    });
+    await screen.findByText('alice');
+    expect(screen.getByText('Alice Private Name')).toBeTruthy();
+    act(() => setAccessToken(bob));
+    await screen.findByText('bob');
+    expect(screen.queryByText('Alice Private Name')).toBeNull();
+    act(() => screen.getByRole('button', { name: 'Account menu' }).click());
+    act(() => screen.getByRole('link', { name: 'Sign Out' }).click());
+    expect(getAccessToken()).toBeNull();
+    expect(screen.getByText('Signed out')).toBeTruthy();
+  });
+
+  it('expires a live credential and disconnects its socket', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const alice = token('alice', 1);
+    mockBackend({ [alice]: 'alice' }, ({ path }) =>
+      path.endsWith('/active') ? Response.json(session()) : undefined);
+    setAccessToken(alice);
+    const { result } = renderArena();
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.profile.subject).toBe('alice');
+    expect(sockets).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(getAccessToken()).toBeNull();
+    expect(result.current.authRequired).toBe(true);
+    expect(result.current.attempt).toBeNull();
+    expect(sockets[0].disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('discards a backend-rejected bearer without attempting private hydration', async () => {
+    const alice = token('alice');
+    const network = mockBackend({});
+    setAccessToken(alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(window.sessionStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull());
+    expect(result.current.authRequired).toBe(true);
+    expect(network).toHaveBeenCalledTimes(1);
+    expect(sockets).toHaveLength(0);
+  });
+});
+
+describe('Arena sessions and progression', () => {
+  it('starts a challenge and applies backend verdicts, hearts, XP, and badges', async () => {
+    const alice = token('alice');
+    let verdict: 'failed_assertion' | 'passed' = 'failed_assertion';
+    let earned = false;
+    let submitted = 0;
+    mockBackend({ [alice]: 'alice' }, ({ path, init }) => {
+      if (path.endsWith('/attempts')) {
+        submitted += 1;
+        expect(init.method).toBe('POST');
+        expect(new Headers(init.headers).get('idempotency-key')).toBeTruthy();
+        expect(JSON.parse(String(init.body))).toEqual({
+          files: [{ path: 'index.js', content: verdict === 'passed' ? 'return n + 1' : 'return n - 1' }],
+        });
+        earned = verdict === 'passed';
+        const attempt: SessionAttemptDTO = {
+          id: 'attempt-' + submitted, sessionId: 'session-a', attemptNo: submitted,
+          submittedAt: new Date().toISOString(), receiptLivesRemaining: 3, receiptRemainingSeconds: 40,
+          evaluationStatus: verdict, feedback: {
+            summary: earned ? 'Passed' : 'Wrong answer', passedTests: Number(earned), totalTests: 1,
+            failedTests: [], diagnostics: { terminalLogs: [], browserLogs: [], compilerErrors: [] },
+          },
+          queueTimeMs: null, executionTimeMs: null, memoryBytes: null,
+        };
+        return Response.json({ attempt, serverTime: new Date().toISOString(), duplicate: false,
+          session: session({ status: earned ? 'completed' : 'active', livesRemaining: 2, stateVersion: submitted + 1 }),
+          xpAward: earned ? { amount: 250, newlyGrantedBadges: ['first-fix'] } : undefined,
+        });
+      }
+      if (path.endsWith('/session-a')) return Response.json(session({ livesRemaining: 2, stateVersion: 2 }));
+      if (path.endsWith('/me/progress')) return Response.json(progress('alice', earned ? 250 : 0));
+      if (path.endsWith('/me/badges')) {
+        return Response.json({ badges: [{ badgeKey: 'first-fix', badgeName: 'First Fix', earned }] });
+      }
+    });
+    setAccessToken(alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.hydrating).toBe(false));
+    await act(async () => { await result.current.startAttempt('counter'); });
+    expect(result.current.attempt).toMatchObject({ challengeId: 'counter', status: 'running', livesLeft: 3 });
+    act(() => result.current.updateCode('return n - 1'));
+    await act(async () => { await result.current.submitFix(); });
+    expect(result.current.attempt).toMatchObject({ status: 'incorrect', livesLeft: 2 });
+    expect(result.current.lastAttempt.evaluationStatus).toBe('failed_assertion');
+    expect(result.current.profile.totalXp).toBe(0);
+    expect(result.current.badges[0].earned).toBe(false);
+
+    await act(async () => { await result.current.resumeAttempt(); });
+    verdict = 'passed';
+    act(() => result.current.updateCode('return n + 1'));
+    await act(async () => { await result.current.submitFix(); });
+    expect(result.current.attempt).toMatchObject({ status: 'completed', livesLeft: 2 });
+    expect(result.current.lastAttempt.evaluationStatus).toBe('passed');
+    expect(result.current.lastRun).toMatchObject({ xpEarned: 250, newlyGrantedBadges: ['first-fix'] });
+    expect(result.current.profile.totalXp).toBe(250);
+    expect(result.current.badges[0].earned).toBe(true);
+    expect(submitted).toBe(2);
+  });
+
+  it('uses the server clock and checks the authoritative expiration after recovery', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const alice = token('alice');
+    const serverTime = '2026-12-13T00:00:10.000Z';
+    const deadlineAt = '2026-12-13T00:00:10.500Z';
+    const network = mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/active')) {
+        return Response.json(session({ startedAt: serverTime, serverTime, deadlineAt }));
+      }
+      if (path.endsWith('/session-a')) {
+        return Response.json(session({ status: 'expired', serverTime: deadlineAt, deadlineAt }));
+      }
+    });
+    setAccessToken(alice);
+    const { result } = renderHook(() => {
+      const arena = useArena();
+      return { arena, countdown: useCountdown(arena.attempt?.deadline ?? null) };
+    }, { wrapper: ArenaProvider });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.arena.attempt?.status).toBe('running');
+    expect(result.current.arena.serverClockOffsetMs).toBe(10_000);
+    expect(result.current.countdown).toBe(500);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(result.current.countdown).toBe(0);
+    expect(result.current.arena.attempt?.status).toBe('running');
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(network.mock.calls.some(([url]) => url.endsWith('/session-a'))).toBe(true);
+    expect(result.current.arena.attempt?.status).toBe('expired');
+  });
+
+  it('keeps newer progress when an older request finishes later', async () => {
+    const alice = token('alice');
+    const previous = pendingResponse();
+    let sequence = 0;
+    mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/me/progress')) {
+        sequence += 1;
+        if (sequence === 2) return previous.promise;
+        return Response.json(progress('alice', sequence === 3 ? 250 : 0));
+      }
+    });
+    setAccessToken(alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.hydrating).toBe(false));
+    const oldRequest = result.current.refreshProgress();
+    await act(async () => { await result.current.refreshProgress(); });
+    await act(async () => {
+      previous.resolve(Response.json(progress('alice', 10)));
+      await oldRequest;
+    });
+    expect(result.current.profile.totalXp).toBe(250);
+  });
+});
+
+function renderLeaderboard() {
+  function RefreshProgressButton() {
+    const { refreshProgress } = useArena();
+    return <button onClick={() => void refreshProgress()}>Reload personal XP</button>;
+  }
+  class IntersectionObserver {
+    observe = vi.fn();
+    unobserve = vi.fn();
+    disconnect = vi.fn();
+  }
+  vi.stubGlobal('IntersectionObserver', IntersectionObserver);
+  return render(
+    <ArenaProvider>
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <RefreshProgressButton />
+        <Leaderboard />
+      </MemoryRouter>
+    </ArenaProvider>,
+  );
+}
+
+describe('Arena leaderboard snapshots', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T18:31:00Z'));
+  });
+
+  it('renders backend rank, XP and publication times, then refreshes on publication', async () => {
+    const alice = token('alice');
+    let liveXp = 120;
+    let snapshot = board();
+    const network = mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/me/progress')) return Response.json(progress('alice', liveXp));
+      if (path.endsWith('/global')) return Response.json(snapshot);
+    });
+    setAccessToken(alice);
+    renderLeaderboard();
+    const rankRow = await screen.findByRole('row', { name: /Snapshot Alice/ });
+    expect(within(rankRow).getByText('100')).toBeTruthy();
+    expect(screen.getByText('#2')).toBeTruthy();
+    expect(screen.getByText('Personal XP (live): 120 XP')).toBeTruthy();
+    const formatter = new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Colombo',
+    });
+    const format = (value: string) => formatter.format(new Date(value));
+    expect(screen.getByText(/Last updated:/).textContent).toContain(format(snapshot.lastUpdatedAt));
+    expect(screen.getByText(/Next update:/).textContent).toContain(format(snapshot.nextUpdateAt));
+
+    liveXp = 250;
+    act(() => screen.getByRole('button', { name: 'Reload personal XP' }).click());
+    await screen.findByText('Personal XP (live): 250 XP');
+    expect(screen.getByText('#2')).toBeTruthy();
+    expect(within(rankRow).getByText('100')).toBeTruthy();
+
+    const boardSocket = sockets[0];
+    expect(boardSocket.readAuth()).toEqual({ token: alice });
+    snapshot = { ...board(250, 1), lastUpdatedAt: '2026-12-14T18:30:01.000Z' };
+    act(() => boardSocket.receive('leaderboard.updated'));
+    await screen.findByText('#1');
+    expect(screen.getByText(/Last updated:/).textContent).toContain(format(snapshot.lastUpdatedAt));
+    expect(within(screen.getByRole('row', { name: /Snapshot Alice/ })).getByText('250')).toBeTruthy();
+    const pageFetches = network.mock.calls.filter(([url]) => url.includes('/global?limit=25')).length;
+    act(() => { boardSocket.receive('connect'); boardSocket.receive('connect'); });
+    await waitFor(() =>
+      expect(network.mock.calls.filter(([url]) => url.includes('/global?limit=25')).length).toBe(pageFetches + 1));
+    act(() => clearStoredUser());
+    expect(screen.queryByText('Snapshot Alice')).toBeNull();
+    expect(boardSocket.disconnect).toHaveBeenCalledTimes(1);
+    expect(boardSocket.readAuth()).toEqual({ token: null });
+  });
+
+  it('renders loading, an empty board, and an unavailable response', async () => {
+    const alice = token('alice');
+    const firstBoard = pendingResponse();
+    mockBackend({ [alice]: 'alice' }, ({ path, url }) => {
+      if (path.endsWith('/global') && url.searchParams.get('limit') === '25') return firstBoard.promise;
+      if (path.endsWith('/daily')) return Response.json({ error: 'Leaderboard storage unavailable' }, { status: 503 });
+    });
+    setAccessToken(alice);
+    renderLeaderboard();
+    await screen.findByText(/Loading global rankings/);
+    await act(async () => {
+      firstBoard.resolve(Response.json({ ...board(), entries: [], you: null, totalEligible: 0, lastUpdatedAt: null }));
+    });
+    await screen.findByText('No ranked learners for this period yet.');
+    expect(screen.getByText(/Pending first snapshot/)).toBeTruthy();
+    act(() => screen.getByRole('tab', { name: 'Daily' }).click());
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Leaderboard storage unavailable');
+  });
+});

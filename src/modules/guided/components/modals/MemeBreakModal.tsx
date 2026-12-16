@@ -1,22 +1,39 @@
 import React, { useState } from 'react';
 import { memeRepository } from '../../data/memeRepository';
+import { MemeItem, MemeReaction } from '../../types/guided.types';
 import { Coffee, ArrowRight, MessageSquare, ThumbsUp, Sparkles, X } from 'lucide-react';
 
 interface MemeBreakModalProps {
   isOpen: boolean;
   consecutiveFails: number;
+  meme?: MemeItem | null;
+  onReact?: (reaction: MemeReaction) => void;
+  onNextMeme?: () => void;
   onClose: () => void;
 }
 
 export const MemeBreakModal: React.FC<MemeBreakModalProps> = ({
   isOpen,
   consecutiveFails,
+  meme: propMeme,
+  onReact,
+  onNextMeme,
   onClose,
 }) => {
   const [memeIndex, setMemeIndex] = useState(0);
-  const meme = memeRepository[memeIndex % memeRepository.length];
+  const meme = propMeme || memeRepository[memeIndex % memeRepository.length];
 
   if (!isOpen) return null;
+
+  const handleDismiss = () => {
+    if (onReact) onReact('dismiss');
+    else onClose();
+  };
+
+  const handleSnooze = () => {
+    if (onReact) onReact('snooze');
+    else onClose();
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md animate-fade-in">
@@ -32,7 +49,9 @@ export const MemeBreakModal: React.FC<MemeBreakModalProps> = ({
               Consecutive Errors: <span className="font-bold text-amber-400">{consecutiveFails}</span>
             </span>
             <button
-              onClick={onClose}
+              type="button"
+              onClick={handleDismiss}
+              aria-label="Close meme modal"
               className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -81,17 +100,24 @@ export const MemeBreakModal: React.FC<MemeBreakModalProps> = ({
 
             {/* Social pills */}
             <div className="mt-4 flex items-center gap-4 text-xs font-medium text-slate-400">
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900 px-2.5 py-1 text-sky-400">
+              <button
+                type="button"
+                onClick={() => onReact?.('upvote')}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900 px-2.5 py-1 text-sky-400 transition-colors hover:border-sky-500/40 hover:bg-slate-800"
+              >
                 <ThumbsUp className="h-3.5 w-3.5" />
                 <span>{meme.upvotes}</span>
-              </div>
+              </button>
               <div className="inline-flex items-center gap-1.5 rounded-full border border-slate-800 bg-slate-900 px-2.5 py-1 text-slate-300">
                 <MessageSquare className="h-3.5 w-3.5" />
                 <span>{meme.commentsCount} comments</span>
               </div>
               <button
                 type="button"
-                onClick={() => setMemeIndex((i) => i + 1)}
+                onClick={() => {
+                  if (onNextMeme) onNextMeme();
+                  else setMemeIndex((i) => i + 1);
+                }}
                 className="ml-auto inline-flex items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300"
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -105,14 +131,14 @@ export const MemeBreakModal: React.FC<MemeBreakModalProps> = ({
         <div className="flex items-center justify-between border-t border-slate-800 bg-slate-950/60 px-6 py-4">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleSnooze}
             className="rounded-xl border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700 hover:text-white"
           >
             Snooze for 10m
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleDismiss}
             className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2 text-xs font-semibold text-white shadow-lg shadow-blue-600/30 transition-all hover:bg-blue-500"
           >
             <span>Back to Coding (Esc)</span>
