@@ -1,11 +1,12 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { MentorshipRoutes } from './modules/mentorship/MentorshipRoutes';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { MotionConfig } from 'framer-motion';
 import { Toaster } from 'sonner';
 
 // Master Shared Layout
 import { AppShell } from './components/layout/AppShell';
+import { ArenaProvider } from './modules/arena-simulator/contexts/ArenaProvider';
 import { ScrollToTop } from './components/layout/ScrollToTop';
 
 // Placeholder view for modules being developed by team members
@@ -15,6 +16,19 @@ import { LaunchpadDashboard } from './pages/LaunchpadDashboard';
 // Feature 01: Guided Coding Workspace
 import { GuidedCatalogPage, WorkspacePage } from './modules/guided';
 import { GuidedErrorBoundary } from './modules/guided/components/GuidedErrorBoundary';
+
+// Module 01: Theory Dojo (lazy-loaded + ErrorBoundary isolated inside TheoryDojoRoutes)
+const TheoryDojoRoutes = lazy(() => import('./modules/theory-dojo/TheoryDojoRoutes'));
+
+const ArenaRoutes = lazy(() => import('./modules/arena-simulator/ArenaRoutes'));
+
+function ArenaFeature({ leaderboard = false }: { leaderboard?: boolean }) {
+  return (
+    <Suspense fallback={<div className="p-8 text-sm text-muted">Loading challenges and rankings...</div>}>
+      <ArenaRoutes leaderboard={leaderboard} />
+    </Suspense>
+  );
+}
 
 export function App() {
   return (
@@ -56,14 +70,25 @@ export function App() {
             <Route path="/workspace" element={<Navigate to="/guided/mern-task-manager/workspace" replace />} />
             <Route path="/guided-workspace" element={<Navigate to="/guided" replace />} />
 
+            {/* Module 01: Theory Dojo */}
+            <Route
+              path="/theory-dojo/*"
+              element={
+                <Suspense fallback={<div className="p-8 text-sm text-muted">Loading Theory Dojo...</div>}>
+                  <TheoryDojoRoutes />
+                </Suspense>
+              }
+            />
+
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
-            <Route path="/theory-dojo/*" element={<ComingSoon />} />
-            <Route path="/arena/*" element={<ComingSoon />} />
-            <Route path="/debug-arena" element={<ComingSoon />} />
+            <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
+              <Route path="/arena/*" element={<ArenaFeature />} />
+              <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
+            </Route>
+            <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community/*" element={<ComingSoon />} />
             <Route path="/mentorship/*" element={<MentorshipRoutes />} />
-            <Route path="/leaderboard/*" element={<ComingSoon />} />
 
             {/* Utility Pages */}
             <Route path="/settings" element={<ComingSoon />} />
