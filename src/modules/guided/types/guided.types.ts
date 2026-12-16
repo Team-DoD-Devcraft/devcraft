@@ -78,5 +78,41 @@ export interface MemeItem {
   codeLines?: { label: string; text: string; color: string }[];
   imageUrl?: string;
   upvotes: string;
+  upvotesCount?: number;
   commentsCount: number;
+  triggerReason?: string;
 }
+
+export interface EditorDiagnostic {
+  line: number;
+  column: number;
+  endLine?: number;
+  endColumn?: number;
+  message: string;
+  severity: 'error' | 'warning';
+}
+
+export interface ValidationResponse {
+  passed: boolean;
+  astPassed: boolean;
+  testsPassed: boolean;
+  failedRuleIds: string[];
+  diagnostics: EditorDiagnostic[];
+  testResults: TestAssertion[];
+  logs: string[];
+  previewPayload?: unknown;
+  xpAwarded?: number;
+  executionTimeMs?: number;
+}
+
+export interface MemeTriggerContext {
+  projectId: string;
+  stepId: string;
+  technologies: string[];
+  failedRuleIds: string[];
+  triggerReason: 'consecutive_failures' | 'fatigue_timer';
+  consecutiveFails: number;
+  sessionMinutes: number;
+}
+
+export type MemeReaction = 'dismiss' | 'snooze' | 'upvote';

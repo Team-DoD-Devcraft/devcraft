@@ -144,16 +144,37 @@ devcraft/
    npm install
    ```
 
-3. Launch the development server:
+3. Configure environment variables:
+   ```bash
+   cp .env.example .env
+   ```
+   Update `.env` with your local service URLs (for example `VITE_THEORY_DOJO_API_URL=http://localhost:5001/api`). Never commit `.env` files with real credentials.
+
+4. Launch the development server:
    ```bash
    npm run dev
    ```
    Access the application at `http://localhost:5173`.
 
-4. Execute production bundle compilation:
+5. Run automated tests, type checks, linting, and the production build:
    ```bash
+   npm test
+   npx tsc --noEmit -p tsconfig.json
+   npm run lint
    npm run build
    ```
+
+### Arena and central authentication
+
+The frontend currently has a display profile and a local Sign Out action. Central login, token issuance, session restoration, refresh, and server-side sign-out still need the identity team's integration. Arena verifies the shared access token with the backend before loading private data.
+
+- After central login or session restoration, call `setAccessToken(accessToken)` from `src/utils/accessToken.ts`. Use the same function when the central service refreshes the token or switches accounts. It writes the shared `devcraft_access_token` session key and notifies subscribers. Deployments that set `VITE_ARENA_TOKEN_STORAGE_KEY` use that shared key.
+- Supply a signed JWT with the issuer, audience, expiry, and role mappings expected by the Arena backend. REST sends a bearer token and Socket.IO uses it in the handshake. Arena discards rejected credentials and waits for the central flow to supply a replacement.
+- To show a central display name in Arena, use `saveStoredUser` from `src/utils/auth.ts` and include the verified account `subject` in the profile. Arena displays the profile only when its subject matches the backend account.
+- Central logout should end the upstream session and call `clearStoredUser()` to clear the browser profile and access token. The existing Sign Out action already clears local state. Clear the old session before waiting for another account's credentials.
+- The isolated backend demo can still supply its short-lived development credential through the default session key and `devcraft_auth_token_changed` event.
+
+`npm test` runs the Vitest and React Testing Library suite. It replaces the REST and Socket.IO transports during tests.
 
 ---
 

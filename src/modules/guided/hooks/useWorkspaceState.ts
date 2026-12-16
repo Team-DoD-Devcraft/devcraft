@@ -1,14 +1,37 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
-import { GuidedProject, ProjectStep, StepFile, TestAssertion } from '../types/guided.types';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import {
+  EditorDiagnostic,
+  GuidedProject,
+  MemeItem,
+  MemeReaction,
+  MemeTriggerContext,
+  ProjectStep,
+  TestAssertion,
+} from '../types/guided.types';
 import { sampleProjects } from '../data/sampleProjects';
 import { guidedProjectsList } from '../data/projectsData';
 import { mernTaskManagerSteps } from '../data/projectSteps';
-
-const STORAGE_KEY_PREFIX = 'devcraft_workspace_';
+import {
+  fetchContextualMeme,
+  fetchGuidedProjectDetail,
+  fetchProjectProgress,
+  reactToMeme,
+  saveWorkspaceBuffers,
+  validateStepCode,
+  verifyConceptCheckpoint,
+} from '../services/guidedApi';
+import { getStoredUser } from '../../../utils/auth';
 
 export function useWorkspaceState(projectId = 'mern-task-manager') {
-  // 1. Find project
+  const userEmailKey = useMemo(() => getStoredUser().email.toLowerCase(), []);
+  const storagePrefix = `devcraft_workspace_${userEmailKey}_`;
+  const [remoteProject, setRemoteProject] = useState<GuidedProject | null>(null);
+
+  // 1. Find project (prefer backend steps once loaded, fallback to local catalog)
   const project: GuidedProject = useMemo(() => {
+    if (remoteProject && remoteProject.id === projectId) {
+      return remoteProject;
+    }
     const found = sampleProjects.find((p) => p.id === projectId);
     if (found) return found;
     const cat = guidedProjectsList.find((p) => p.id === projectId);
@@ -18,7 +41,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
         title: cat.title,
         tagline: cat.description,
         description: cat.overview,
-        category: (cat.type === 'Full Stack' ? 'fullstack' : cat.type === 'API' ? 'backend' : 'frontend') as any,
+        category: (cat.type === 'Full Stack' ? 'fullstack' : cat.type === 'API' ? 'backend' : 'frontend') as GuidedProject['category'],
         difficulty: cat.difficulty,
         durationMinutes: cat.minutes,
         totalSteps: cat.totalSteps,
@@ -30,22 +53,42 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
       };
     }
     return sampleProjects[0];
+  }, [projectId, remoteProject]);
+
+  // Load real project steps from backend GET /api/guided/projects/:projectId
+  useEffect(() => {
+    let active = true;
+    fetchGuidedProjectDetail(projectId).then((loaded) => {
+      if (!active || !loaded) return;
+      setRemoteProject(loaded);
+      setFileBuffers((prev) => {
+        const next = { ...prev };
+        loaded.steps.forEach((step) => {
+          step.files.forEach((file) => {
+            const key = `${step.id}:${file.path}`;
+            if (next[key] === undefined) {
+              next[key] = file.initialCode;
+            }
+          });
+        });
+        return next;
+      });
+    });
+    return () => {
+      active = false;
+    };
   }, [projectId]);
 
-  // 2. Step index
+  // 2. Step index (new users always start at Step 1 / index 0)
   const [activeStepIndex, setActiveStepIndex] = useState<number>(() => {
     try {
-      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}${project.id}_step_index`);
+      const saved = localStorage.getItem(`${storagePrefix}${project.id}_step_index`);
       if (saved !== null) {
         const idx = parseInt(saved, 10);
         if (!isNaN(idx) && idx >= 0 && idx < project.steps.length) return idx;
       }
     } catch (_err) {
       console.warn('Could not parse step index', _err);
-    }
-    const cat = guidedProjectsList.find((p) => p.id === projectId);
-    if (cat && typeof cat.completedSteps === 'number' && cat.completedSteps > 0 && cat.completedSteps < project.steps.length) {
-      return cat.completedSteps;
     }
     return 0;
   });
@@ -54,7 +97,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
   // 3. User code buffers map: { [fileKey: string]: string }
   const [fileBuffers, setFileBuffers] = useState<Record<string, string>>(() => {
     try {
-      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}${project.id}_buffers`);
+      const saved = localStorage.getItem(`${storagePrefix}${project.id}_buffers`);
       if (saved) return JSON.parse(saved);
     } catch (_err) {
       console.warn('Could not parse saved workspace buffers', _err);
@@ -82,7 +125,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
   // 5. Completed steps & Concept check records
   const [completedSteps, setCompletedSteps] = useState<Record<string, boolean>>(() => {
     try {
-      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}${project.id}_completed`);
+      const saved = localStorage.getItem(`${storagePrefix}${project.id}_completed`);
       if (saved) return JSON.parse(saved);
     } catch (_err) {
       console.warn('Could not parse completed steps', _err);
@@ -92,7 +135,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
 
   const [conceptChecksCleared, setConceptChecksCleared] = useState<Record<string, boolean>>(() => {
     try {
-      const saved = localStorage.getItem(`${STORAGE_KEY_PREFIX}${project.id}_concepts`);
+      const saved = localStorage.getItem(`${storagePrefix}${project.id}_concepts`);
       if (saved) return JSON.parse(saved);
     } catch (_err) {
       console.warn('Could not parse concept checks', _err);
@@ -100,9 +143,51 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     return {};
   });
 
+  // Restore per-user saved progress from backend on mount
+  useEffect(() => {
+    let active = true;
+    fetchProjectProgress(project.id).then((progress) => {
+      if (!active || !progress) return;
+
+      if (Array.isArray(progress.completedSteps)) {
+        const nextCompleted: Record<string, boolean> = {};
+        progress.completedSteps.forEach((id) => {
+          nextCompleted[id] = true;
+        });
+        setCompletedSteps((prev) => ({ ...prev, ...nextCompleted }));
+      }
+
+      if (Array.isArray(progress.clearedConceptChecks)) {
+        const nextChecks: Record<string, boolean> = {};
+        progress.clearedConceptChecks.forEach((id) => {
+          nextChecks[id] = true;
+        });
+        setConceptChecksCleared((prev) => ({ ...prev, ...nextChecks }));
+      }
+
+      if (progress.fileBuffers && Object.keys(progress.fileBuffers).length > 0) {
+        setFileBuffers((prev) => ({ ...prev, ...progress.fileBuffers }));
+      }
+
+      if (
+        typeof progress.currentStepIndex === 'number' &&
+        progress.currentStepIndex >= 0
+      ) {
+        setActiveStepIndex(progress.currentStepIndex);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [project.id]);
+
   // 6. Validation states
   const [validationStatus, setValidationStatus] = useState<'idle' | 'running' | 'success' | 'failed'>('idle');
   const [testResults, setTestResults] = useState<TestAssertion[]>(() => currentStep.tests);
+  const [diagnostics, setDiagnostics] = useState<EditorDiagnostic[]>([]);
+  const [failedRuleIds, setFailedRuleIds] = useState<string[]>([]);
+  const [previewPayload, setPreviewPayload] = useState<unknown>(undefined);
   const [consecutiveFails, setConsecutiveFails] = useState<number>(0);
   const [executionLogs, setExecutionLogs] = useState<string[]>([
     'DevCraft Virtual Sandbox v1.4.2 [Jest 29.7.0]',
@@ -110,13 +195,74 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     'Ready for automated code evaluation.',
   ]);
 
-  // 7. Modals & Locking
-  const isLocked = Boolean(currentStep.conceptCheck && !conceptChecksCleared[currentStep.id]);
+  // 7. Modals, Locking & Personalized Anti-Boredom Engine
+  const isStepConceptCleared = Boolean(
+    conceptChecksCleared[currentStep.id] ||
+      conceptChecksCleared[`stepNumber:${currentStep.stepNumber}`]
+  );
+  const isLocked = Boolean(currentStep.conceptCheck && !isStepConceptCleared);
   const [showConceptModal, setShowConceptModal] = useState<boolean>(() => {
-    return Boolean(currentStep.conceptCheck && !conceptChecksCleared[currentStep.id]);
+    return Boolean(currentStep.conceptCheck && !isStepConceptCleared);
   });
   const [showMemeModal, setShowMemeModal] = useState<boolean>(false);
+  const [activeMeme, setActiveMeme] = useState<MemeItem | null>(null);
+  const [lastMemeTrigger, setLastMemeTrigger] = useState<MemeTriggerContext['triggerReason']>('consecutive_failures');
+  const [snoozedUntil, setSnoozedUntil] = useState<number>(0);
+  const sessionStartRef = useRef<number>(Date.now());
   const [showCompletionModal, setShowCompletionModal] = useState<boolean>(false);
+
+  // Sync testResults & clear diagnostics when step changes
+  useEffect(() => {
+    setTestResults(currentStep.tests);
+    setDiagnostics([]);
+    setFailedRuleIds([]);
+    setPreviewPayload(undefined);
+    setValidationStatus('idle');
+  }, [currentStep]);
+
+  // Open concept check modal only if the current step has one and hasn't been cleared yet
+  useEffect(() => {
+    if (currentStep.conceptCheck && !isStepConceptCleared) {
+      setShowConceptModal(true);
+    } else {
+      setShowConceptModal(false);
+    }
+  }, [currentStep.id, currentStep.conceptCheck, isStepConceptCleared]);
+
+  // 15-minute continuous coding fatigue timer
+  useEffect(() => {
+    const interval = window.setInterval(async () => {
+      if (showMemeModal || isLocked || Date.now() < snoozedUntil) return;
+      const elapsedMinutes = Math.floor((Date.now() - sessionStartRef.current) / 60000);
+      if (elapsedMinutes >= 15) {
+        const ctx: MemeTriggerContext = {
+          projectId: project.id,
+          stepId: currentStep.id,
+          technologies: project.technologies,
+          failedRuleIds,
+          triggerReason: 'fatigue_timer',
+          consecutiveFails,
+          sessionMinutes: elapsedMinutes,
+        };
+        const meme = await fetchContextualMeme(ctx);
+        setLastMemeTrigger('fatigue_timer');
+        setActiveMeme(meme);
+        setShowMemeModal(true);
+        sessionStartRef.current = Date.now();
+      }
+    }, 60000);
+
+    return () => window.clearInterval(interval);
+  }, [
+    showMemeModal,
+    isLocked,
+    snoozedUntil,
+    project.id,
+    project.technologies,
+    currentStep.id,
+    failedRuleIds,
+    consecutiveFails,
+  ]);
 
   // Check if current step needs concept check on load or step change
   useEffect(() => {
@@ -125,17 +271,23 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     }
   }, [currentStep.id, currentStep.conceptCheck, conceptChecksCleared]);
 
-  // Save to localStorage
+  // Save to user-scoped localStorage + debounced backend autosave
   useEffect(() => {
     try {
-      localStorage.setItem(`${STORAGE_KEY_PREFIX}${project.id}_buffers`, JSON.stringify(fileBuffers));
-      localStorage.setItem(`${STORAGE_KEY_PREFIX}${project.id}_completed`, JSON.stringify(completedSteps));
-      localStorage.setItem(`${STORAGE_KEY_PREFIX}${project.id}_concepts`, JSON.stringify(conceptChecksCleared));
-      localStorage.setItem(`${STORAGE_KEY_PREFIX}${project.id}_step_index`, String(activeStepIndex));
+      localStorage.setItem(`${storagePrefix}${project.id}_buffers`, JSON.stringify(fileBuffers));
+      localStorage.setItem(`${storagePrefix}${project.id}_completed`, JSON.stringify(completedSteps));
+      localStorage.setItem(`${storagePrefix}${project.id}_concepts`, JSON.stringify(conceptChecksCleared));
+      localStorage.setItem(`${storagePrefix}${project.id}_step_index`, String(activeStepIndex));
     } catch (_err) {
       console.warn('Could not save workspace state', _err);
     }
-  }, [project.id, activeStepIndex, fileBuffers, completedSteps, conceptChecksCleared]);
+
+    const timer = window.setTimeout(() => {
+      saveWorkspaceBuffers(project.id, fileBuffers, activeStepIndex);
+    }, 1500);
+
+    return () => window.clearTimeout(timer);
+  }, [storagePrefix, project.id, activeStepIndex, fileBuffers, completedSteps, conceptChecksCleared]);
 
   // Active file object & current code
   const activeFile = useMemo(() => {
@@ -169,79 +321,120 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     updateCurrentCode(activeFile.solutionCode);
   }, [activeFile, updateCurrentCode]);
 
-  // 8. Evaluation runner
-  const runValidation = useCallback(() => {
+  // 8. Two-Stage Evaluation runner (AST + Sandbox via guidedApi with fallback)
+  const runValidation = useCallback(async () => {
+    if (!activeFile) return;
     setValidationStatus('running');
     setExecutionLogs((prev) => [
       ...prev,
-      `[${new Date().toLocaleTimeString()}] Executing AST parser & test runner on ${activeFile.name}...`,
+      `[${new Date().toLocaleTimeString()}] Executing AST parser & sandbox runner on ${activeFile.name}...`,
     ]);
 
-    setTimeout(() => {
-      const code = currentCode;
+    const result = await validateStepCode(project.id, currentStep, activeFile.name, currentCode);
 
-      // Smart verification rules based on step
-      let allPass = true;
-      const updatedTests = currentStep.tests.map((t) => {
-        let passed = false;
+    setTestResults(result.testResults);
+    setDiagnostics(result.diagnostics);
+    setFailedRuleIds(result.failedRuleIds);
+    if (result.previewPayload !== undefined) {
+      setPreviewPayload(result.previewPayload);
+    }
+    setExecutionLogs((prev) => [...prev, ...result.logs]);
 
-        if (currentStep.stepNumber === 1) {
-          // Express app
-          if (t.id === 'test-1-1') passed = code.includes('express()');
-          if (t.id === 'test-1-2') passed = code.includes('express.json()') || code.includes('app.use');
-          if (t.id === 'test-1-3') passed = code.includes('export default app');
-        } else if (currentStep.stepNumber === 2) {
-          // Mongoose schema
-          if (t.id === 'test-2-1') passed = code.includes('title') && code.includes('completed');
-          if (t.id === 'test-2-2') passed = code.includes('false');
-          if (t.id === 'test-2-3') passed = code.includes('mongoose.model') && code.includes('Task');
-        } else if (currentStep.stepNumber === 3) {
-          // Express routes
-          if (t.id === 'test-3-1') passed = code.includes("router.get('/api/tasks'") || code.includes('Task.find');
-          if (t.id === 'test-3-2') passed = code.includes('req.body') || code.includes('title');
-          if (t.id === 'test-3-3') passed = code.includes('201') || code.includes('Task.create');
-        } else {
-          // React
-          passed = code.length > 50;
-        }
+    if (result.passed) {
+      setValidationStatus('success');
+      setConsecutiveFails(0);
+      setCompletedSteps((prev) => ({ ...prev, [currentStep.id]: true }));
+      setShowCompletionModal(true);
+    } else {
+      setValidationStatus('failed');
+      const nextFails = consecutiveFails + 1;
+      setConsecutiveFails(nextFails);
 
-        if (!passed) allPass = false;
-        return { ...t, passed };
-      });
-
-      setTestResults(updatedTests);
-
-      if (allPass) {
-        setValidationStatus('success');
-        setConsecutiveFails(0);
-        setCompletedSteps((prev) => ({ ...prev, [currentStep.id]: true }));
-        setShowCompletionModal(true);
-        setExecutionLogs((prev) => [
-          ...prev,
-          `✓ PASS: ${currentStep.title} (${updatedTests.length}/${updatedTests.length} assertions passed)`,
-          `🎉 Step unlocked! +${currentStep.xpReward} XP awarded to learner.`,
-        ]);
-      } else {
-        setValidationStatus('failed');
-        setConsecutiveFails((prev) => {
-          const next = prev + 1;
-          // Trigger fatigue relief meme break when failing 3 times consecutively
-          if (next >= 3) {
-            setShowMemeModal(true);
-          }
-          return next;
+      if (nextFails >= 3 && Date.now() >= snoozedUntil) {
+        const elapsedMinutes = Math.floor((Date.now() - sessionStartRef.current) / 60000);
+        const meme = await fetchContextualMeme({
+          projectId: project.id,
+          stepId: currentStep.id,
+          technologies: project.technologies,
+          failedRuleIds: result.failedRuleIds,
+          triggerReason: 'consecutive_failures',
+          consecutiveFails: nextFails,
+          sessionMinutes: elapsedMinutes,
         });
-        setExecutionLogs((prev) => [
-          ...prev,
-          `✗ FAIL: ${updatedTests.filter((t) => !t.passed).length} assertion(s) failed. Check your logic or review hints.`,
-        ]);
+        setLastMemeTrigger('consecutive_failures');
+        setActiveMeme(meme);
+        setShowMemeModal(true);
       }
-    }, 700);
-  }, [currentCode, currentStep, activeFile]);
+    }
+  }, [
+    activeFile,
+    project.id,
+    project.technologies,
+    currentStep,
+    currentCode,
+    consecutiveFails,
+    snoozedUntil,
+  ]);
 
-  // Concept check completed
+  const handleMemeReaction = useCallback(
+    async (reaction: MemeReaction) => {
+      if (activeMeme) {
+        await reactToMeme(activeMeme.id, reaction, {
+          projectId: project.id,
+          stepId: currentStep.id,
+          triggerReason: lastMemeTrigger,
+        });
+      }
+
+      if (reaction === 'snooze') {
+        setSnoozedUntil(Date.now() + 10 * 60 * 1000);
+        setShowMemeModal(false);
+      } else if (reaction === 'dismiss') {
+        setShowMemeModal(false);
+      } else if (reaction === 'upvote' && activeMeme) {
+        setActiveMeme((prev) =>
+          prev
+            ? {
+                ...prev,
+                upvotesCount: (prev.upvotesCount ?? 0) + 1,
+                upvotes: prev.upvotesCount !== undefined ? `${prev.upvotesCount + 1}` : prev.upvotes,
+              }
+            : prev
+        );
+      }
+    },
+    [activeMeme, project.id, currentStep.id, lastMemeTrigger]
+  );
+
+  const handleNextMeme = useCallback(async () => {
+    const elapsedMinutes = Math.floor((Date.now() - sessionStartRef.current) / 60000);
+    const meme = await fetchContextualMeme({
+      projectId: project.id,
+      stepId: currentStep.id,
+      technologies: project.technologies,
+      failedRuleIds,
+      triggerReason: lastMemeTrigger,
+      consecutiveFails,
+      sessionMinutes: elapsedMinutes,
+    });
+    setActiveMeme(meme);
+  }, [project.id, project.technologies, currentStep.id, failedRuleIds, lastMemeTrigger, consecutiveFails]);
+
+  // Concept check verification & completion
+  const verifyCurrentConceptCheck = useCallback(
+    async (selectedOptionId: string): Promise<boolean> => {
+      const res = await verifyConceptCheckpoint(project.id, currentStep.id, selectedOptionId);
+      return res.passed;
+    },
+    [project.id, currentStep.id]
+  );
+
   const handlePassConceptCheck = useCallback(() => {
-    setConceptChecksCleared((prev) => ({ ...prev, [currentStep.id]: true }));
+    setConceptChecksCleared((prev) => ({
+      ...prev,
+      [currentStep.id]: true,
+      [`stepNumber:${currentStep.stepNumber}`]: true,
+    }));
     setShowConceptModal(false);
     setExecutionLogs((prev) => [
       ...prev,
@@ -273,6 +466,8 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     loadSolution,
     validationStatus,
     testResults,
+    diagnostics,
+    previewPayload,
     consecutiveFails,
     executionLogs,
     clearLogs,
@@ -281,9 +476,13 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     conceptChecksCleared,
     showConceptModal,
     setShowConceptModal,
+    verifyCurrentConceptCheck,
     handlePassConceptCheck,
     showMemeModal,
     setShowMemeModal,
+    activeMeme,
+    handleMemeReaction,
+    handleNextMeme,
     showCompletionModal,
     setShowCompletionModal,
     completedSteps,

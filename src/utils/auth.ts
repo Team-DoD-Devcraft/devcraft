@@ -1,3 +1,5 @@
+import { clearAccessToken, getAccessTokenSubject } from './accessToken';
+
 export type UserRole = 'student' | 'mentor';
 export type MentorApplicationStatus = 'pending' | 'approved' | 'rejected';
 
@@ -19,6 +21,7 @@ export interface MentorApplication {
 }
 
 export interface DevCraftUser {
+  subject?: string;
   firstName: string;
   lastName?: string;
   fullName: string;
@@ -46,9 +49,10 @@ const ACCOUNTS_KEY = 'devcraft_accounts';
 export function getStoredUser(): DevCraftUser {
   if (typeof window === 'undefined') return DEFAULT_USER;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      if (parsed?.subject && parsed.subject !== getAccessTokenSubject()) return DEFAULT_USER;
       if (parsed && parsed.firstName) {
         return {
           ...DEFAULT_USER,
@@ -64,9 +68,10 @@ export function getStoredUser(): DevCraftUser {
 
 export function saveStoredUser(user: Partial<DevCraftUser>): DevCraftUser {
   const current = getStoredUser();
-  const updated = { ...current, ...user };
+  const base = user.subject && user.subject !== current.subject ? DEFAULT_USER : current;
+  const updated = { ...base, ...user };
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
     window.dispatchEvent(new CustomEvent('devcraft_user_changed', { detail: updated }));
   } catch {
     // fallback
@@ -75,8 +80,9 @@ export function saveStoredUser(user: Partial<DevCraftUser>): DevCraftUser {
 }
 
 export function clearStoredUser(): void {
+  clearAccessToken();
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(STORAGE_KEY);
     window.dispatchEvent(new CustomEvent('devcraft_user_changed', { detail: DEFAULT_USER }));
   } catch {
     // fallback

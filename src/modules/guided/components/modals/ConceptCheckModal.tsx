@@ -6,6 +6,7 @@ interface ConceptCheckModalProps {
   isOpen: boolean;
   conceptCheck: ConceptCheckQuestion;
   stepNumber?: number;
+  onVerify?: (selectedOptionId: string) => Promise<boolean>;
   onSuccess: () => void;
   onClose: () => void;
 }
@@ -13,27 +14,46 @@ interface ConceptCheckModalProps {
 export const ConceptCheckModal: React.FC<ConceptCheckModalProps> = ({
   isOpen,
   conceptCheck,
+  onVerify,
   onSuccess,
   onClose,
 }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hasInteracted, setHasInteracted] = useState<boolean>(false);
+  const [isCorrect, setIsCorrect] = useState<boolean>(false);
+  const [checking, setChecking] = useState<boolean>(false);
 
   // Reset selection when modal opens or question changes
   useEffect(() => {
     if (isOpen) {
       setSelectedId(null);
       setHasInteracted(false);
+      setIsCorrect(false);
+      setChecking(false);
     }
   }, [isOpen, conceptCheck]);
 
   if (!isOpen) return null;
 
-  const isCorrect = selectedId === conceptCheck.correctOptionId;
-
-  const handleSelectOption = (id: string) => {
+  const handleSelectOption = async (id: string) => {
     setSelectedId(id);
-    setHasInteracted(true);
+    if (conceptCheck.correctOptionId) {
+      setIsCorrect(id === conceptCheck.correctOptionId);
+      setHasInteracted(true);
+      return;
+    }
+
+    if (onVerify) {
+      setChecking(true);
+      setHasInteracted(false);
+      try {
+        const passed = await onVerify(id);
+        setIsCorrect(passed);
+      } finally {
+        setChecking(false);
+        setHasInteracted(true);
+      }
+    }
   };
 
   const handleUnlock = () => {
@@ -94,7 +114,7 @@ export const ConceptCheckModal: React.FC<ConceptCheckModalProps> = ({
         <div className="mt-4 space-y-2.5">
           {conceptCheck.options.map((opt) => {
             const isSelected = selectedId === opt.id;
-            const isThisOptionCorrect = opt.id === conceptCheck.correctOptionId;
+            const isThisOptionCorrect = isSelected && hasInteracted ? isCorrect : false;
 
             return (
               <div
@@ -109,21 +129,25 @@ export const ConceptCheckModal: React.FC<ConceptCheckModalProps> = ({
                   }
                 }}
                 className={`group flex items-center gap-3.5 rounded-xl border p-3.5 text-xs sm:text-sm cursor-pointer transition-all ${
-                  isSelected
+                  isSelected && hasInteracted
                     ? isThisOptionCorrect
                       ? 'border-emerald-500 bg-emerald-50/50 text-ink-900 shadow-xs'
                       : 'border-rose-300 bg-rose-50/50 text-ink-900'
-                    : 'border-line bg-white hover:border-ink-300 hover:bg-canvas/50 text-ink-800'
+                    : isSelected
+                      ? 'border-brand bg-brand-tint/40 text-ink-900'
+                      : 'border-line bg-white hover:border-ink-300 hover:bg-canvas/50 text-ink-800'
                 }`}
               >
                 {/* Circular Radio Indicator */}
                 <div
                   className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                    isSelected
+                    isSelected && hasInteracted
                       ? isThisOptionCorrect
                         ? 'border-emerald-600 bg-emerald-600'
                         : 'border-rose-500 bg-rose-500'
-                      : 'border-ink-300 group-hover:border-ink-400'
+                      : isSelected
+                        ? 'border-brand bg-brand'
+                        : 'border-ink-300 group-hover:border-ink-400'
                   }`}
                 >
                   {isSelected && <div className="h-1.5 w-1.5 rounded-full bg-white" />}
@@ -169,9 +193,9 @@ export const ConceptCheckModal: React.FC<ConceptCheckModalProps> = ({
           <button
             type="button"
             onClick={handleUnlock}
-            disabled={!isCorrect}
+            disabled={!isCorrect || checking}
             className={`inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-semibold transition-all ${
-              isCorrect
+              isCorrect && !checking
                 ? 'bg-brand text-white shadow-button hover:bg-brand-hover active:scale-[0.99] cursor-pointer'
                 : 'bg-slate-200 text-slate-400 cursor-not-allowed'
             }`}
