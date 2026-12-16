@@ -49,6 +49,7 @@ export const WorkspacePage: React.FC = () => {
     conceptChecksCleared,
     showConceptModal,
     setShowConceptModal,
+    verifyCurrentConceptCheck,
     handlePassConceptCheck,
     showMemeModal,
     setShowMemeModal,
@@ -167,6 +168,7 @@ export const WorkspacePage: React.FC = () => {
           isOpen={showConceptModal}
           conceptCheck={currentStep.conceptCheck}
           stepNumber={currentStep.stepNumber}
+          onVerify={verifyCurrentConceptCheck}
           onSuccess={handlePassConceptCheck}
           onClose={() => setShowConceptModal(false)}
         />

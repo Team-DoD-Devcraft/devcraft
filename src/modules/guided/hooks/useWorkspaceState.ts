@@ -154,7 +154,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
         progress.completedSteps.forEach((id) => {
           nextCompleted[id] = true;
         });
-        setCompletedSteps(nextCompleted);
+        setCompletedSteps((prev) => ({ ...prev, ...nextCompleted }));
       }
 
       if (Array.isArray(progress.clearedConceptChecks)) {
@@ -162,7 +162,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
         progress.clearedConceptChecks.forEach((id) => {
           nextChecks[id] = true;
         });
-        setConceptChecksCleared(nextChecks);
+        setConceptChecksCleared((prev) => ({ ...prev, ...nextChecks }));
       }
 
       if (progress.fileBuffers && Object.keys(progress.fileBuffers).length > 0) {
@@ -171,8 +171,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
 
       if (
         typeof progress.currentStepIndex === 'number' &&
-        progress.currentStepIndex >= 0 &&
-        progress.currentStepIndex < project.steps.length
+        progress.currentStepIndex >= 0
       ) {
         setActiveStepIndex(progress.currentStepIndex);
       }
@@ -181,7 +180,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     return () => {
       active = false;
     };
-  }, [project.id, project.steps.length]);
+  }, [project.id]);
 
   // 6. Validation states
   const [validationStatus, setValidationStatus] = useState<'idle' | 'running' | 'success' | 'failed'>('idle');
@@ -197,9 +196,13 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
   ]);
 
   // 7. Modals, Locking & Personalized Anti-Boredom Engine
-  const isLocked = Boolean(currentStep.conceptCheck && !conceptChecksCleared[currentStep.id]);
+  const isStepConceptCleared = Boolean(
+    conceptChecksCleared[currentStep.id] ||
+      conceptChecksCleared[`stepNumber:${currentStep.stepNumber}`]
+  );
+  const isLocked = Boolean(currentStep.conceptCheck && !isStepConceptCleared);
   const [showConceptModal, setShowConceptModal] = useState<boolean>(() => {
-    return Boolean(currentStep.conceptCheck && !conceptChecksCleared[currentStep.id]);
+    return Boolean(currentStep.conceptCheck && !isStepConceptCleared);
   });
   const [showMemeModal, setShowMemeModal] = useState<boolean>(false);
   const [activeMeme, setActiveMeme] = useState<MemeItem | null>(null);
@@ -216,6 +219,15 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     setPreviewPayload(undefined);
     setValidationStatus('idle');
   }, [currentStep]);
+
+  // Open concept check modal only if the current step has one and hasn't been cleared yet
+  useEffect(() => {
+    if (currentStep.conceptCheck && !isStepConceptCleared) {
+      setShowConceptModal(true);
+    } else {
+      setShowConceptModal(false);
+    }
+  }, [currentStep.id, currentStep.conceptCheck, isStepConceptCleared]);
 
   // 15-minute continuous coding fatigue timer
   useEffect(() => {
@@ -408,19 +420,28 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     setActiveMeme(meme);
   }, [project.id, project.technologies, currentStep.id, failedRuleIds, lastMemeTrigger, consecutiveFails]);
 
-  // Concept check completed
-  const handlePassConceptCheck = useCallback(async () => {
-    if (currentStep.conceptCheck) {
-      await verifyConceptCheckpoint(project.id, currentStep.id, currentStep.conceptCheck.correctOptionId);
-    }
-    setConceptChecksCleared((prev) => ({ ...prev, [currentStep.id]: true }));
+  // Concept check verification & completion
+  const verifyCurrentConceptCheck = useCallback(
+    async (selectedOptionId: string): Promise<boolean> => {
+      const res = await verifyConceptCheckpoint(project.id, currentStep.id, selectedOptionId);
+      return res.passed;
+    },
+    [project.id, currentStep.id]
+  );
+
+  const handlePassConceptCheck = useCallback(() => {
+    setConceptChecksCleared((prev) => ({
+      ...prev,
+      [currentStep.id]: true,
+      [`stepNumber:${currentStep.stepNumber}`]: true,
+    }));
     setShowConceptModal(false);
     setExecutionLogs((prev) => [
       ...prev,
       `💡 Concept Check Cleared: Prerequisite logic verified for Step ${currentStep.stepNumber}! +10 XP awarded.`,
       `🔓 Editor unlocked: You can now modify and validate code for this step.`,
     ]);
-  }, [project.id, currentStep.id, currentStep.stepNumber, currentStep.conceptCheck]);
+  }, [currentStep.id, currentStep.stepNumber]);
 
   // Next step
   const goToNextStep = useCallback(() => {
@@ -455,6 +476,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     conceptChecksCleared,
     showConceptModal,
     setShowConceptModal,
+    verifyCurrentConceptCheck,
     handlePassConceptCheck,
     showMemeModal,
     setShowMemeModal,
