@@ -1,23 +1,18 @@
 ## Summary
-<!-- Briefly describe what this Pull Request implements or fixes -->
 
-## Module / Area
-- [ ] Theory Dojo (`feature/theory-dojo`)
-- [ ] Guided Coding Workspace
-- [ ] Debug Arena
-- [ ] Blogs & Community
-- [ ] Mentorship & Launchpad
-- [ ] Shared Shell / Infrastructure
+<!-- Describe what this change does and why. -->
 
-## Changes Made
-- 
+## Type of Change
 
-## Verification & Checks
-- [ ] `npx tsc --noEmit` passes with zero errors
-- [ ] `npm run lint` passes cleanly
-- [ ] `npm run build` succeeds
-- [ ] Manually verified affected routes in browser
-- [ ] Confirmed no `.env` secrets, credentials, or debug logs are included
+- [ ] Feature
+- [ ] Bug fix
+- [ ] Security / dependency update
+- [ ] Documentation / governance / CI
 
-## Notes for Reviewers
-<!-- Highlight limitations, backend dependencies, or follow-up items -->
+## Verification
+
+- [ ] `npm test` passed
+- [ ] `npx tsc --noEmit` passed
+- [ ] `npm run lint` passed
+- [ ] `npm run build` passed
+- [ ] No secrets or `.env` files committed
