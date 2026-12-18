@@ -12,6 +12,7 @@ import { ScrollToTop } from './components/layout/ScrollToTop';
 // Placeholder view for modules being developed by team members
 import { ComingSoon } from './pages/ComingSoon';
 import { LaunchpadDashboard } from './pages/LaunchpadDashboard';
+import { Landing, Login, Signup, AdminMentorApprovals } from './modules/landing';
 
 // Feature 01: Guided Coding Workspace
 import { GuidedCatalogPage, WorkspacePage } from './modules/guided';
@@ -42,10 +43,15 @@ export function App() {
           toastOptions={{ style: { fontFamily: 'Inter, sans-serif' } }}
         />
         <Routes>
+          {/* Public Landing & Auth Pages */}
+          <Route path="/" element={<Landing />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
+          <Route path="/admin/mentors" element={<AdminMentorApprovals />} />
+
           {/* Main App Layout Shell */}
           <Route element={<AppShell />}>
             {/* Dashboard / Launchpad */}
-            <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<LaunchpadDashboard />} />
             <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
 
