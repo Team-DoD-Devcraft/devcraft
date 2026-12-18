@@ -295,7 +295,7 @@ describe('Arena authentication', () => {
       return <output>{profile.subject ?? 'Signed out'}</output>;
     }
     render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopBar onOpenMenu={() => undefined} />
         <ArenaProvider><AccountStatus /></ArenaProvider>
       </MemoryRouter>,
@@ -475,7 +475,7 @@ function renderLeaderboard() {
   vi.stubGlobal('IntersectionObserver', IntersectionObserver);
   return render(
     <ArenaProvider>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <RefreshProgressButton />
         <Leaderboard />
       </MemoryRouter>
