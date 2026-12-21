@@ -1,6 +1,6 @@
 import { clearAccessToken, getAccessTokenSubject } from './accessToken';
 
-export type UserRole = 'student' | 'mentor';
+export type UserRole = 'student' | 'mentor' | 'admin';
 export type MentorApplicationStatus = 'pending' | 'approved' | 'rejected';
 
 export interface MentorApplication {
@@ -14,7 +14,7 @@ export interface MentorApplication {
   cvFileName: string;
   cvFileSize: number;
   status: MentorApplicationStatus;
-  verificationCode?: string;
+  inviteToken?: string;
   rejectionReason?: string;
   submittedAt: string;
   reviewedAt?: string;
@@ -112,6 +112,40 @@ export function findRegisteredAccount(email: string): DevCraftUser | null {
   } catch {
     return null;
   }
+}
+
+const KNOWN_MENTOR_EMAILS = new Set([
+  'nethmi@devcraft.lk',
+  'kavindu@devcraft.lk',
+  'amaya@devcraft.lk',
+]);
+
+export function resolveAccountForLogin(email: string): DevCraftUser {
+  const existing = findRegisteredAccount(email);
+  if (existing) {
+    return existing;
+  }
+
+  const normalized = email.trim().toLowerCase();
+  if (
+    normalized === 'admin@devcraft.io' ||
+    normalized === 'admin@devcraft.lk' ||
+    normalized.startsWith('admin@')
+  ) {
+    return {
+      ...parseUserFromInput(email, 'DevCraft Admin', 'admin'),
+      role: 'admin',
+    };
+  }
+
+  if (KNOWN_MENTOR_EMAILS.has(normalized)) {
+    return {
+      ...parseUserFromInput(email, undefined, 'mentor'),
+      role: 'mentor',
+    };
+  }
+
+  return parseUserFromInput(email, undefined, 'student');
 }
 
 export function parseUserFromInput(
@@ -224,14 +258,14 @@ export function findMentorApplicationByEmail(email: string): MentorApplication |
 
 export function approveMentorApplication(id: string): MentorApplication | null {
   const apps = getMentorApplications();
-  const code = `DC-${Math.floor(100000 + Math.random() * 900000)}`;
+  const inviteToken = `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   let updatedApp: MentorApplication | null = null;
   const nextApps = apps.map((app) => {
     if (app.id !== id) return app;
     updatedApp = {
       ...app,
       status: 'approved',
-      verificationCode: code,
+      inviteToken,
       rejectionReason: undefined,
       reviewedAt: new Date().toISOString(),
     };
@@ -249,7 +283,7 @@ export function rejectMentorApplication(id: string, reason?: string): MentorAppl
     updatedApp = {
       ...app,
       status: 'rejected',
-      verificationCode: undefined,
+      inviteToken: undefined,
       rejectionReason: reason?.trim() || 'Qualifications did not meet mentor requirements.',
       reviewedAt: new Date().toISOString(),
     };
@@ -259,34 +293,12 @@ export function rejectMentorApplication(id: string, reason?: string): MentorAppl
   return updatedApp;
 }
 
-export function verifyMentorCode(
-  email: string,
-  code: string
-): { valid: boolean; application?: MentorApplication; error?: string } {
-  const app = findMentorApplicationByEmail(email);
-  if (!app) {
-    return {
-      valid: false,
-      error: 'No mentor CV application found for this email. Please submit your CV first.',
-    };
-  }
-  if (app.status === 'pending') {
-    return {
-      valid: false,
-      error: 'Your CV is still under admin review. Please wait for the approval email.',
-    };
-  }
-  if (app.status === 'rejected') {
-    return {
-      valid: false,
-      error: app.rejectionReason || 'Your mentor application was not approved.',
-    };
-  }
-  if (app.verificationCode?.trim().toUpperCase() !== code.trim().toUpperCase()) {
-    return {
-      valid: false,
-      error: 'Invalid verification code. Please check the code sent to your email.',
-    };
-  }
-  return { valid: true, application: app };
+export function findMentorApplicationByToken(token: string): MentorApplication | null {
+  const trimmed = token.trim();
+  if (!trimmed) return null;
+  return (
+    getMentorApplications().find(
+      (a) => a.status === 'approved' && a.inviteToken === trimmed
+    ) || null
+  );
 }

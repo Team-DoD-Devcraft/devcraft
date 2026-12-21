@@ -2,18 +2,16 @@ import React, { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRightIcon,
-  BriefcaseIcon,
   EyeIcon,
   EyeOffIcon,
   GithubIcon,
-  GraduationCapIcon,
   LockIcon,
   MailIcon,
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
 import {
-  findRegisteredAccount,
   parseUserFromInput,
+  resolveAccountForLogin,
   saveStoredUser,
   type UserRole,
 } from "../../../utils/auth";
@@ -26,34 +24,31 @@ export function Login() {
   const targetPath = hasExplicitRedirect ? rawRedirect! : "/dashboard";
   const redirectQuery = hasExplicitRedirect ? `?redirect=${encodeURIComponent(rawRedirect!)}` : "";
 
-  const [role, setRole] = useState<UserRole>("student");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   function getDestination(resolvedRole: UserRole) {
+    if (resolvedRole === "admin") return "/admin";
     if (hasExplicitRedirect) return rawRedirect!;
     return resolvedRole === "mentor" ? "/mentorship" : "/dashboard";
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const existing = findRegisteredAccount(email);
-    const user = existing
-      ? { ...existing, role }
-      : parseUserFromInput(email, undefined, role);
+    const user = resolveAccountForLogin(email);
     saveStoredUser(user);
     navigate(getDestination(user.role));
   }
 
   function handleGithubLogin() {
-    saveStoredUser(parseUserFromInput("github-user@devcraft.io", undefined, role));
-    navigate(getDestination(role));
+    saveStoredUser(parseUserFromInput("github-user@devcraft.io", undefined, "student"));
+    navigate(getDestination("student"));
   }
 
   function handleGoogleLogin() {
-    saveStoredUser(parseUserFromInput("google-user@gmail.com", undefined, role));
-    navigate(getDestination(role));
+    saveStoredUser(parseUserFromInput("google-user@gmail.com", undefined, "student"));
+    navigate(getDestination("student"));
   }
 
   return (
@@ -62,35 +57,6 @@ export function Login() {
       title="Log in"
       subtitle="Pick up where you left off."
     >
-      <div className="mb-5 grid grid-cols-2 gap-2 rounded-xl border border-line bg-subtle p-1">
-        <button
-          type="button"
-          onClick={() => setRole("student")}
-          aria-pressed={role === "student"}
-          className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-            role === "student"
-              ? "bg-white text-ink shadow-sm"
-              : "text-muted hover:text-ink"
-          }`}
-        >
-          <GraduationCapIcon className="h-3.5 w-3.5" />
-          Student
-        </button>
-        <button
-          type="button"
-          onClick={() => setRole("mentor")}
-          aria-pressed={role === "mentor"}
-          className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-            role === "mentor"
-              ? "bg-white text-ink shadow-sm"
-              : "text-muted hover:text-ink"
-          }`}
-        >
-          <BriefcaseIcon className="h-3.5 w-3.5" />
-          Mentor
-        </button>
-      </div>
-
       <div className="space-y-2.5">
         <button
           type="button"
@@ -126,6 +92,10 @@ export function Login() {
           <GithubIcon className="h-4 w-4" />
           Continue with GitHub
         </button>
+
+        <p className="text-center text-[11px] text-muted">
+          Google &amp; GitHub login are for Student accounts only.
+        </p>
       </div>
 
       <div className="my-6 flex items-center gap-3">
@@ -159,7 +129,7 @@ export function Login() {
               Password
             </label>
             <Link
-              to={targetPath}
+              to={`/forgot-password${redirectQuery}`}
               className="text-xs font-medium text-brand hover:underline"
             >
               Forgot password?
@@ -191,7 +161,7 @@ export function Login() {
           type="submit"
           className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-hover"
         >
-          Log in as {role === "mentor" ? "Mentor" : "Student"}
+          Log in
           <ArrowRightIcon className="h-4 w-4" />
         </button>
       </form>
