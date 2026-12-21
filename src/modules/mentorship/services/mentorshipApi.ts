@@ -288,6 +288,56 @@ export function getMentors(search = '') {
   });
 }
 
+export function getOrCreateMyMentorProfile(payload: {
+  email: string;
+  name: string;
+  role?: string;
+  skills?: string[];
+}) {
+  const params = new URLSearchParams({
+    email: payload.email,
+    name: payload.name,
+  });
+  if (payload.role) params.set('role', payload.role);
+  if (payload.skills?.length) params.set('skills', payload.skills.join(','));
+
+  return request<{ mentor: Mentor }>(
+    `/mentors/profile?${params.toString()}`,
+    { dedupe: false },
+    () => {
+      const normalizedEmail = payload.email.trim().toLowerCase();
+      const firstWord = payload.name.trim().split(/\s+/)[0]?.toLowerCase() || '';
+      let mentor = fallbackMentors.find(
+        (m) =>
+          (normalizedEmail && m.email?.toLowerCase() === normalizedEmail) ||
+          (firstWord && m.name.toLowerCase() === firstWord),
+      );
+      if (!mentor) {
+        mentor = {
+          id: `mentor-${Date.now()}`,
+          name: payload.name.trim() || normalizedEmail.split('@')[0],
+          email: normalizedEmail,
+          role: payload.role?.trim() || 'Software Mentor',
+          skills: payload.skills?.length ? payload.skills : ['JavaScript', 'React', 'Node.js'],
+          fee: 2500,
+          durationMin: 45,
+          description: `1:1 mentorship sessions with ${payload.name.trim() || normalizedEmail.split('@')[0]}.`,
+          availabilitySlots: [...DEFAULT_MENTOR_SLOTS],
+        };
+        fallbackMentors.push(mentor);
+      }
+      return {
+        mentor: {
+          ...mentor,
+          availabilitySlots: Array.isArray(mentor.availabilitySlots)
+            ? mentor.availabilitySlots
+            : [...DEFAULT_MENTOR_SLOTS],
+        },
+      };
+    },
+  );
+}
+
 export function getMentorById(mentorId: string) {
   return request<{ mentor: Mentor }>(
     `/mentors/${encodeURIComponent(mentorId)}`,
@@ -452,9 +502,97 @@ export function getBackendHealth() {
   }));
 }
 
+export type AiChatMessageItem = {
+  id: string;
+  role: 'user' | 'ai';
+  text: string;
+  provider?: 'gemini' | 'fallback';
+  tokensUsed?: number;
+  createdAt?: string;
+};
+
+export type AiChatSessionSummary = {
+  chatId: string;
+  title: string;
+  mode: AIMentorMode;
+  messageCount: number;
+  updatedAt: string;
+};
+
+export type AiChatSession = {
+  chatId: string;
+  title: string;
+  mode: AIMentorMode;
+  messages: AiChatMessageItem[];
+  updatedAt: string;
+};
+
+const LOCAL_CHATS_KEY = 'devcraft_ai_chats_v1';
+
+function readLocalChats(): AiChatSession[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(LOCAL_CHATS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? (parsed as AiChatSession[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalChats(chats: AiChatSession[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LOCAL_CHATS_KEY, JSON.stringify(chats.slice(0, 40)));
+  } catch {
+    // ignore
+  }
+}
+
+export function getAiChats() {
+  return request<{ chats: AiChatSessionSummary[] }>(
+    '/ai-chats',
+    { dedupe: false },
+    () => ({
+      chats: readLocalChats().map((c) => ({
+        chatId: c.chatId,
+        title: c.title,
+        mode: c.mode,
+        messageCount: c.messages.length,
+        updatedAt: c.updatedAt,
+      })),
+    }),
+  );
+}
+
+export function getAiChatById(chatId: string) {
+  return request<{ chat: AiChatSession }>(
+    `/ai-chats/${encodeURIComponent(chatId)}`,
+    { dedupe: false },
+    () => {
+      const found = readLocalChats().find((c) => c.chatId === chatId);
+      if (!found) throw new Error('Chat session not found.');
+      return { chat: found };
+    },
+  );
+}
+
+export function deleteAiChat(chatId: string) {
+  return request<{ message: string }>(
+    `/ai-chats/${encodeURIComponent(chatId)}/delete`,
+    { dedupe: false },
+    () => {
+      const next = readLocalChats().filter((c) => c.chatId !== chatId);
+      writeLocalChats(next);
+      return { message: 'Chat deleted.' };
+    },
+  );
+}
+
 export function sendAiQuery(
   message: string,
   options?: {
+    chatId?: string;
     mode?: AIMentorMode;
     codeSnippet?: string;
     history?: AIChatTurn[];
@@ -462,8 +600,11 @@ export function sendAiQuery(
 ) {
   const params = new URLSearchParams({
     message,
-    mode: options?.mode || 'debug',
+    mode: options?.mode || 'explain',
   });
+  if (options?.chatId) {
+    params.set('chatId', options.chatId);
+  }
   if (options?.codeSnippet) {
     params.set('codeSnippet', options.codeSnippet);
   }
@@ -471,6 +612,8 @@ export function sendAiQuery(
     params.set('history', JSON.stringify(options.history));
   }
   return request<{
+    chatId?: string;
+    chatTitle?: string;
     reply: string;
     provider?: 'gemini' | 'fallback';
     tokensUsed?: number;
@@ -508,8 +651,45 @@ export function sendAiQuery(
         coins: -QUERY_COIN_COST,
         description: prompt.slice(0, 60),
       });
+
+      const reply = `Here is a quick ${options?.mode || 'explain'} breakdown for "${prompt}":\n\n1. Check your component props/state or Express route handler parameters.\n2. Verify your API request URL and JSON payload in the Network tab.\n3. If you're still stuck, click "Find Mentors" for a 1:1 session.`;
+
+      const chats = readLocalChats();
+      const chatId = options?.chatId || `chat-${Date.now()}`;
+      const title = prompt.length > 48 ? `${prompt.slice(0, 48)}...` : prompt;
+      const nowIso = new Date().toISOString();
+      const existing = chats.find((c) => c.chatId === chatId);
+      const userTurn: AiChatMessageItem = {
+        id: `user-${Date.now()}`,
+        role: 'user',
+        text: prompt,
+        createdAt: nowIso,
+      };
+      const aiTurn: AiChatMessageItem = {
+        id: `ai-${Date.now() + 1}`,
+        role: 'ai',
+        text: reply,
+        provider: 'fallback',
+        createdAt: nowIso,
+      };
+      if (existing) {
+        existing.messages.push(userTurn, aiTurn);
+        existing.updatedAt = nowIso;
+      } else {
+        chats.unshift({
+          chatId,
+          title,
+          mode: options?.mode || 'explain',
+          messages: [userTurn, aiTurn],
+          updatedAt: nowIso,
+        });
+      }
+      writeLocalChats(chats);
+
       return {
-        reply: `Here is a quick ${options?.mode || 'debug'} breakdown for "${prompt}":\n\n1. Check your component props/state or Express route handler parameters.\n2. Verify your API request URL and JSON payload in the Network tab.\n3. If you're still stuck, click "Find Mentors" for a 1:1 session.`,
+        chatId,
+        chatTitle: existing?.title || title,
+        reply,
         provider: 'fallback',
         coinsDeducted: QUERY_COIN_COST,
         wallet: { ...fallbackWallet },
@@ -573,6 +753,56 @@ export function cancelSession(sessionId: string) {
       }
       found.status = 'Cancelled';
       return { message: 'Session cancelled.', session: found };
+    },
+  );
+}
+
+export function completeSession(sessionId: string) {
+  return request<{ message: string; session: Session }>(
+    `/sessions/${encodeURIComponent(sessionId)}/complete`,
+    { dedupe: false },
+    () => {
+      const found = fallbackSessions.find((s) => s.id === sessionId);
+      if (!found) {
+        throw new Error('Session not found.');
+      }
+      found.status = 'Completed';
+      return { message: 'Session marked as completed.', session: found };
+    },
+  );
+}
+
+export function updateSessionMeetingLink(
+  sessionId: string,
+  meetingLink: string,
+) {
+  const params = new URLSearchParams({ meetingLink });
+  return request<{ message: string; session: Session }>(
+    `/sessions/${encodeURIComponent(sessionId)}/meeting-link?${params.toString()}`,
+    { dedupe: false },
+    () => {
+      const found = fallbackSessions.find((s) => s.id === sessionId);
+      if (!found) {
+        throw new Error('Session not found.');
+      }
+      found.meetingLink = meetingLink;
+      return { message: 'Meeting link updated.', session: found };
+    },
+  );
+}
+
+export function updateMentorSlots(mentorId: string, slots: string[]) {
+  const params = new URLSearchParams({ slots: slots.join(',') });
+  return request<{ message: string; mentor: Mentor }>(
+    `/mentors/${encodeURIComponent(mentorId)}/slots?${params.toString()}`,
+    { dedupe: false },
+    () => {
+      const found = fallbackMentors.find((m) => m.id === mentorId);
+      if (!found) {
+        throw new Error('Mentor not found.');
+      }
+      found.availabilitySlots = [...slots];
+      return { message: 'Availability slots updated.', mentor: found };
     },
   );
 }
