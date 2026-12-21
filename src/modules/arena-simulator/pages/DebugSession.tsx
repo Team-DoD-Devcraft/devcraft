@@ -32,7 +32,20 @@ export function DebugSession() {
 
   const remaining = useCountdown(active ? attempt.deadline : null);
   const location = useLocation();
-  const [hintOpen, setHintOpen] = useState(() => Boolean((location.state as { hint?: boolean } | null)?.hint));
+  const [hintOpen, setHintOpen] = useState(() => {
+    const stateHint = Boolean((location.state as { hint?: boolean } | null)?.hint);
+    if (stateHint) return true;
+    try {
+      const pending = challenge && window.sessionStorage.getItem('arena_open_hint') === challenge.id;
+      if (pending) {
+        window.sessionStorage.removeItem('arena_open_hint');
+        return true;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return false;
+  });
   const [surrendering, setSurrendering] = useState(false);
 
   if (!challenge) return <Navigate to="/arena" replace />;

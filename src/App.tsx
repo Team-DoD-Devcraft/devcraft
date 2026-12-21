@@ -1,3 +1,5 @@
+import { AuthenticatedRoute } from './components/layout/AuthenticatedRoute';
+import { Landing, Login, Signup, ForgotPassword } from './modules/landing';
 import React, { Suspense, lazy } from 'react';
 import { MentorshipRoutes } from './modules/mentorship/MentorshipRoutes';
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
@@ -43,9 +45,15 @@ export function App() {
         />
         <Routes>
           {/* Main App Layout Shell */}
+          <Route path="/" element={<Landing />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route element={<AuthenticatedRoute />}>
+          <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
           <Route element={<AppShell />}>
             {/* Dashboard / Launchpad */}
-            <Route index element={<Navigate to="/dashboard" replace />} />
+
             <Route path="/dashboard" element={<LaunchpadDashboard />} />
             <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
 
@@ -81,10 +89,8 @@ export function App() {
             />
 
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
-            <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
-              <Route path="/arena/*" element={<ArenaFeature />} />
-              <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
-            </Route>
+            <Route path="/arena/*" element={<ArenaFeature />} />
+            <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
             <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community/*" element={<ComingSoon />} />
@@ -96,6 +102,8 @@ export function App() {
 
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Route>
+          </Route>
           </Route>
         </Routes>
       </BrowserRouter>

@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { ClockIcon, InfoIcon, XIcon } from 'lucide-react';
 import { useArena } from '../hooks/useArena';
@@ -14,6 +15,7 @@ export function IncorrectFix() {
   const challenge = useChallenge();
   const { attempt, lastAttempt, resumeAttempt } = useArena();
   const navigate = useNavigate();
+  const [resuming, setResuming] = useState(false);
   const running = attempt && challenge && attempt.challengeId === challenge.id && attempt.status === 'incorrect';
   const remaining = useCountdown(running ? attempt.deadline : null);
 
@@ -28,8 +30,21 @@ export function IncorrectFix() {
   const browserLogs = feedback?.diagnostics.browserLogs ?? [];
 
   const handleResume = async (withHint = false) => {
-    await resumeAttempt();
-    navigate(`/arena/${challenge.id}/session`, { state: { hint: withHint }, replace: true });
+    if (resuming) return;
+    setResuming(true);
+    try {
+      if (withHint) {
+        try {
+          window.sessionStorage.setItem('arena_open_hint', challenge.id);
+        } catch {
+          // ignore storage errors
+        }
+      }
+      await resumeAttempt();
+      navigate(`/arena/${challenge.id}/session`, { state: { hint: withHint }, replace: true });
+    } finally {
+      setResuming(false);
+    }
   };
 
   return (
@@ -114,10 +129,10 @@ export function IncorrectFix() {
         </div>
 
         <div className="grid gap-3 pt-2 sm:grid-cols-2">
-          <Button onClick={() => void handleResume(false)} size="lg">
-            Try Again
+          <Button onClick={() => void handleResume(false)} size="lg" disabled={resuming}>
+            {resuming ? 'Resuming…' : 'Try Again'}
           </Button>
-          <Button onClick={() => void handleResume(true)} variant="outline" size="lg">
+          <Button onClick={() => void handleResume(true)} variant="outline" size="lg" disabled={resuming}>
             View Hint
           </Button>
         </div>
