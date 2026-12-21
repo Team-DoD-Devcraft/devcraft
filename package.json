@@ -20,7 +20,7 @@
     "monaco-editor": "^0.58.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.26.2",
+    "react-router-dom": "^7.18.8",
     "socket.io-client": "^4.8.4",
     "sonner": "^2.0.1",
     "tailwind-merge": "^2.5.2"
@@ -44,5 +44,8 @@
     "typescript": "^5.5.4",
     "vite": "^5.2.0",
     "vitest": "^3.2.7"
+  },
+  "overrides": {
+    "dompurify": "^3.5.1"
   }
 }
