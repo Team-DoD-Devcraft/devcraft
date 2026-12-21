@@ -240,7 +240,7 @@ describe('Arena authentication', () => {
     expect(result.current.badges[0].badgeKey).toBe('bob');
     expect(oldSocket.disconnect).toHaveBeenCalledTimes(1);
     expect(oldSocket.readAuth()).toEqual({ token: null });
-    const newSocket = sockets.at(-1);
+    const newSocket = sockets[sockets.length - 1];
     expect(newSocket.readAuth()).toEqual({ token: bob });
     act(() => {
       newSocket.receive('connect');
@@ -267,7 +267,7 @@ describe('Arena authentication', () => {
     const inFlight = result.current.refreshProgress();
 
     act(() => setAccessToken(refreshed));
-    await waitFor(() => expect(sockets.at(-1).readAuth()).toEqual({ token: refreshed }));
+    await waitFor(() => expect(sockets[sockets.length - 1].readAuth()).toEqual({ token: refreshed }));
     await act(async () => {
       rejected.resolve(Response.json({ error: 'Unauthorized' }, { status: 401 }));
       await inFlight;
@@ -278,7 +278,7 @@ describe('Arena authentication', () => {
     expect(oldConnection.disconnect).toHaveBeenCalledTimes(1);
     expect(oldConnection.readAuth()).toEqual({ token: null });
 
-    const currentConnection = sockets.at(-1);
+    const currentConnection = sockets[sockets.length - 1];
     act(() => currentConnection.receive('auth.expired'));
     expect(getAccessToken()).toBeNull();
     expect(result.current.attempt).toBeNull();
@@ -295,7 +295,7 @@ describe('Arena authentication', () => {
       return <output>{profile.subject ?? 'Signed out'}</output>;
     }
     render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopBar onOpenMenu={() => undefined} />
         <ArenaProvider><AccountStatus /></ArenaProvider>
       </MemoryRouter>,
@@ -475,7 +475,7 @@ function renderLeaderboard() {
   vi.stubGlobal('IntersectionObserver', IntersectionObserver);
   return render(
     <ArenaProvider>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <RefreshProgressButton />
         <Leaderboard />
       </MemoryRouter>
