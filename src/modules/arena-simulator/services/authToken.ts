@@ -1,1 +1,1 @@
-export { getAccessToken as getArenaAccessToken, rejectAccessToken, subscribeAccessToken } from '../../../utils/accessToken';
+export { getAccessToken as getArenaAccessToken, getAccessTokenSubject as getArenaAccessTokenSubject, rejectAccessToken, subscribeAccessToken } from '../../../utils/accessToken';

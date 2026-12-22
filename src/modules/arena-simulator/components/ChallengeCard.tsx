@@ -28,7 +28,7 @@ export function ChallengeCard({ challenge, solved, draft }: {
         </div>
         <h3 className="mt-5 text-xl font-bold tracking-tight text-ink">{challenge.title}</h3>
         <p className="mt-1.5 flex flex-wrap items-center gap-x-2 text-sm text-muted">
-          <span>{draft?.technology ?? challenge.tech}</span>
+          <span>{draft?.technology ?? challenge.technology ?? challenge.tech}</span>
           <span aria-hidden="true">•</span>
           <span className="font-mono">{challenge.xp} XP</span>
           <span aria-hidden="true">•</span>
