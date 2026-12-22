@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { motion, useReducedMotion } from 'framer-motion';
-import { AlertCircleIcon, ChevronRightIcon, PlayIcon, StarIcon, TerminalIcon, TrophyIcon } from 'lucide-react';
+import { AlertCircleIcon, ChevronRightIcon, FilterXIcon, PlayIcon, StarIcon, TerminalIcon, TrophyIcon } from 'lucide-react';
 import { useArena } from '../hooks/useArena';
 import { heroWords, marqueeWords } from '../data/navigation';
 import { Typewriter } from '../components/Typewriter';
@@ -14,21 +14,47 @@ import { StatTile } from '../components/ui/StatTile';
 import { CountUp } from '../components/ui/CountUp';
 import { TechMark } from '../components/ui/TechMark';
 import { Badge } from '../components/ui/Badge';
+import type { Difficulty } from '../types/arena';
+
+const DIFFICULTIES: Array<{ label: string; value?: Difficulty }> = [
+  { label: 'All' },
+  { label: 'Beginner', value: 'Beginner' },
+  { label: 'Intermediate', value: 'Intermediate' },
+  { label: 'Advanced', value: 'Advanced' },
+];
 
 export function ArenaOverview() {
   const {
     challenges,
     challengesLoading,
+    challengesLoadingMore,
+    challengesHasMore,
     challengesError,
+    challengeFilters,
+    availableTechnologies,
     authRequired,
     authError,
     attempt,
     profile,
     completedIds,
     refreshCatalog,
+    loadMoreChallenges,
   } = useArena();
   const reduce = useReducedMotion();
   const next = challenges.find(c => !completedIds.includes(c.id)) ?? challenges[0];
+  const hasActiveFilters = Boolean(challengeFilters.difficulty || challengeFilters.tech);
+
+  const selectDifficulty = (difficulty?: Difficulty) => {
+    void refreshCatalog({ ...challengeFilters, difficulty });
+  };
+
+  const selectTech = (tech?: string) => {
+    void refreshCatalog({ ...challengeFilters, tech });
+  };
+
+  const clearFilters = () => {
+    void refreshCatalog({});
+  };
 
   return (
     <div className="space-y-8">
@@ -155,28 +181,119 @@ export function ArenaOverview() {
       {import.meta.env.DEV && import.meta.env.MODE === 'development' && import.meta.env.VITE_ARENA_DRAFT_PREVIEW === 'true' && <LocalDraftPreview />}
 
       <section aria-labelledby="available" className="rounded-3xl border border-line bg-white/70 p-5 backdrop-blur-sm sm:p-7">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 id="available" className="text-2xl font-bold tracking-tight text-ink">
             Available Challenges
           </h2>
-          <Badge tone="neutral" mono>
-            {challengesLoading ? 'Syncing…' : `${challenges.length} published`}
-          </Badge>
+          <div className="flex items-center gap-2">
+            {hasActiveFilters && (
+              <Button onClick={clearFilters} variant="outline" size="sm" icon={<FilterXIcon className="h-3.5 w-3.5" aria-hidden="true" />}>
+                Clear Filters
+              </Button>
+            )}
+            <Badge tone="neutral" mono>
+              {challengesLoading ? 'Syncing…' : `${challenges.length} shown`}
+            </Badge>
+          </div>
         </div>
+
+        <div className="mt-4 flex flex-col gap-3 border-b border-line pb-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by difficulty">
+            <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-muted">Difficulty</span>
+            {DIFFICULTIES.map(option => {
+              const active = challengeFilters.difficulty === option.value;
+              return (
+                <button
+                  key={option.label}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={authRequired}
+                  onClick={() => selectDifficulty(option.value)}
+                  className={`h-8 rounded-lg px-3 text-xs font-semibold transition-colors duration-150 ${
+                    active
+                      ? 'bg-brand-600 text-white'
+                      : 'bg-canvas text-ink-soft hover:bg-brand-50 hover:text-ink disabled:opacity-50'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by technology">
+            <span className="mr-1 text-xs font-semibold uppercase tracking-wider text-muted">Technology</span>
+            <button
+              type="button"
+              aria-pressed={!challengeFilters.tech}
+              disabled={authRequired}
+              onClick={() => selectTech(undefined)}
+              className={`h-8 rounded-lg px-3 text-xs font-semibold transition-colors duration-150 ${
+                !challengeFilters.tech
+                  ? 'bg-brand-600 text-white'
+                  : 'bg-canvas text-ink-soft hover:bg-brand-50 hover:text-ink disabled:opacity-50'
+              }`}
+            >
+              All
+            </button>
+            {availableTechnologies.map(tech => {
+              const active = challengeFilters.tech === tech;
+              return (
+                <button
+                  key={tech}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={authRequired}
+                  onClick={() => selectTech(tech)}
+                  className={`h-8 rounded-lg px-3 text-xs font-semibold transition-colors duration-150 ${
+                    active
+                      ? 'bg-brand-600 text-white'
+                      : 'bg-canvas text-ink-soft hover:bg-brand-50 hover:text-ink disabled:opacity-50'
+                  }`}
+                >
+                  {tech}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {challengesLoading && challenges.length === 0 ? (
           <p className="mt-6 text-sm text-muted">Fetching challenges from backend…</p>
         ) : challenges.length === 0 ? (
-          <p className="mt-6 rounded-2xl border border-line bg-white p-6 text-sm text-muted">
-            No published challenges found. Curators must certify and publish challenges before learners can start them.
-          </p>
-        ) : (
-          <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-            {challenges.map((c, i) => (
-              <Reveal key={c.id} delay={i * 0.05} className="row-span-4 grid [grid-template-rows:subgrid]">
-                <ChallengeCard challenge={c} solved={completedIds.includes(c.id)} />
-              </Reveal>
-            ))}
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-white p-6 text-sm text-muted">
+            <span>
+              {hasActiveFilters
+                ? 'No challenges match the selected filters.'
+                : 'No published challenges found. Curators must certify and publish challenges before learners can start them.'}
+            </span>
+            {hasActiveFilters && (
+              <Button onClick={clearFilters} variant="outline" size="sm">
+                Clear Filters
+              </Button>
+            )}
           </div>
+        ) : (
+          <>
+            <div className="mt-6 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+              {challenges.map((c, i) => (
+                <Reveal key={c.id} delay={i * 0.05} className="row-span-4 grid [grid-template-rows:subgrid]">
+                  <ChallengeCard challenge={c} solved={completedIds.includes(c.id)} />
+                </Reveal>
+              ))}
+            </div>
+            {challengesHasMore && (
+              <div className="mt-6 flex justify-center">
+                <Button
+                  onClick={() => void loadMoreChallenges()}
+                  variant="outline"
+                  disabled={challengesLoadingMore || challengesLoading}
+                >
+                  {challengesLoadingMore ? 'Loading more…' : 'Load More'}
+                </Button>
+              </div>
+            )}
+          </>
         )}
       </section>
 

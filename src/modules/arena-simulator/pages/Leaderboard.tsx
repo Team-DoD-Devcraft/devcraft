@@ -16,6 +16,7 @@ const PERIODS: Array<{ id: LeaderboardPeriod['id']; label: string }> = [
   { id: 'daily', label: 'Daily' },
   { id: 'weekly', label: 'Weekly' },
   { id: 'monthly', label: 'Monthly' },
+  { id: 'badges', label: 'Badges' },
 ];
 
 const medalColor = ['text-medal-gold fill-medal-gold', 'text-medal-silver fill-medal-silver', 'text-medal-bronze fill-medal-bronze'];
@@ -155,7 +156,9 @@ export function Leaderboard() {
                   <th scope="col" className="px-6 py-4">Rank</th>
                   <th scope="col" className="px-6 py-4">Learner</th>
                   <th scope="col" className="px-6 py-4 text-center">Level</th>
-                  <th scope="col" className="px-6 py-4 text-right">{periodId === 'global' ? 'Total XP' : `${activeLabel} XP`}</th>
+                  <th scope="col" className="px-6 py-4 text-right">
+                    {periodId === 'badges' ? 'Badges' : periodId === 'global' ? 'Total XP' : `${activeLabel} XP`}
+                  </th>
                 </tr>
               </thead>
               <tbody key={periodId} className="divide-y divide-line">
@@ -192,7 +195,11 @@ export function Leaderboard() {
                       <td className="px-6 py-3.5 text-center">
                         <span className="rounded-lg bg-brand-50 px-3 py-1.5 font-mono text-sm font-semibold text-brand-700">Lv {l.level}</span>
                       </td>
-                      <td className="px-6 py-3.5 text-right font-mono font-semibold tabular-nums text-ink">{formatNumber(l.xp)}</td>
+                      <td className="px-6 py-3.5 text-right font-mono font-semibold tabular-nums text-ink">
+                        {periodId === 'badges'
+                          ? `${formatNumber(l.badges ?? 0)} ${(l.badges ?? 0) === 1 ? 'badge' : 'badges'}`
+                          : formatNumber(l.xp)}
+                      </td>
                     </motion.tr>
                   ))
                 )}
@@ -213,7 +220,9 @@ export function Leaderboard() {
                   Your snapshot position {board ? `(${board.totalEligible} eligible learners)` : ''}
                 </span>
                 <span className="font-mono text-xs">
-                  Personal XP (live): {formatNumber(profile.totalXp)} XP
+                  {periodId === 'badges'
+                    ? `Personal Badges (live): ${formatNumber(profile.activeBadgeCount)}`
+                    : `Personal XP (live): ${formatNumber(profile.totalXp)} XP`}
                 </span>
               </div>
               <div className="flex min-w-[536px] items-center rounded-xl bg-brand-50 py-3.5 ring-1 ring-inset ring-brand-100">
@@ -228,7 +237,9 @@ export function Leaderboard() {
                   Lv {levelInfo(profile.totalXp).level}
                 </span>
                 <span className="w-28 px-6 text-right font-mono font-bold tabular-nums text-ink">
-                  {you ? formatNumber(you.xp) : '0'}
+                  {periodId === 'badges'
+                    ? formatNumber(you?.score ?? 0)
+                    : (you ? formatNumber(you.xp) : '0')}
                 </span>
               </div>
             </div>

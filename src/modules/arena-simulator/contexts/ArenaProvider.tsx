@@ -12,6 +12,7 @@ import type {
   Attempt,
   AttemptStatus,
   Challenge,
+  ChallengeFilters,
   CompletedRun,
   LeaderboardPeriod,
   Profile,
@@ -22,11 +23,15 @@ import type {
 import { levelInfo } from '../utils/arena';
 import { ArenaContext, type ArenaContextValue } from './ArenaContext';
 
+const CATALOG_PAGE_SIZE = 6;
+const DEFAULT_TECHNOLOGIES = ['React', 'Node.js', 'JavaScript'];
+
 const PERIOD_LABELS: Record<LeaderboardPeriod['id'], string> = {
   global: 'Global',
   daily: 'Daily',
   weekly: 'Weekly',
   monthly: 'Monthly',
+  badges: 'Badges',
 };
 
 function mapBackendSessionStatus(status: SessionDTO['status'], hasFailedAttempt: boolean): AttemptStatus {
@@ -109,7 +114,11 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   const [challenges, setChallenges] = useState<Challenge[]>([]);
   const [challengeCache, setChallengeCache] = useState<Record<string, Challenge>>({});
   const [challengesLoading, setChallengesLoading] = useState(false);
+  const [challengesLoadingMore, setChallengesLoadingMore] = useState(false);
+  const [challengesNextCursor, setChallengesNextCursor] = useState<string | null>(null);
   const [challengesError, setChallengesError] = useState<string | null>(null);
+  const [challengeFilters, setChallengeFilters] = useState<ChallengeFilters>({});
+  const [availableTechnologies, setAvailableTechnologies] = useState<string[]>(DEFAULT_TECHNOLOGIES);
 
   const [attempt, setAttempt] = useState<Attempt | null>(null);
   const [lastAttempt, setLastAttempt] = useState<SessionAttemptDTO | null>(null);
@@ -134,6 +143,10 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   const [badges, setBadges] = useState<ArenaContextValue['badges']>([]);
 
   const progressRequest = useRef(0);
+  const catalogRequestRef = useRef(0);
+  const catalogLoadingMoreRef = useRef(false);
+  const catalogFiltersRef = useRef<ChallengeFilters>({});
+  const challengesNextCursorRef = useRef<string | null>(null);
   const attemptRef = useRef<Attempt | null>(null);
   attemptRef.current = attempt;
   const challengeCacheRef = useRef<Record<string, Challenge>>({});
@@ -216,25 +229,89 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     [syncServerClock],
   );
 
-  const refreshCatalog = useCallback(async () => {
+  const refreshCatalog = useCallback(async (filters?: ChallengeFilters) => {
+    const activeFilters = filters !== undefined ? filters : catalogFiltersRef.current;
+    if (filters !== undefined) {
+      catalogFiltersRef.current = activeFilters;
+      setChallengeFilters(activeFilters);
+    }
+    const requestId = ++catalogRequestRef.current;
+    challengesNextCursorRef.current = null;
+    setChallengesNextCursor(null);
+    catalogLoadingMoreRef.current = false;
+    setChallengesLoadingMore(false);
+
     if (!authToken) {
       setChallenges([]);
       setChallengesError(null);
+      setChallengesLoading(false);
       return;
     }
     setChallengesLoading(true);
     setChallengesError(null);
     try {
-      const response = await api.listChallenges({ limit: 100 });
+      const response = await api.listChallenges({ ...activeFilters, limit: CATALOG_PAGE_SIZE });
+      if (requestId !== catalogRequestRef.current || getArenaAccessToken() !== authToken) return;
       const mapped = response.items.map(item => {
         const cached = challengeCacheRef.current[item.slug];
         return cached && cached.revisionId === item.revisionId ? cached : mapChallengeListItem(item);
       });
       setChallenges(mapped);
+      challengesNextCursorRef.current = response.nextCursor;
+      setChallengesNextCursor(response.nextCursor);
+      setAvailableTechnologies(prev => {
+        const next = new Set(prev);
+        for (const item of response.items) {
+          if (item.technology) next.add(item.technology);
+        }
+        return next.size === prev.length ? prev : Array.from(next);
+      });
     } catch (err) {
+      if (requestId !== catalogRequestRef.current || getArenaAccessToken() !== authToken) return;
       setChallengesError(toFriendlyError(err));
     } finally {
-      setChallengesLoading(false);
+      if (requestId === catalogRequestRef.current) {
+        setChallengesLoading(false);
+      }
+    }
+  }, [api, authToken]);
+
+  const loadMoreChallenges = useCallback(async () => {
+    const cursor = challengesNextCursorRef.current;
+    if (!authToken || !cursor || catalogLoadingMoreRef.current) return;
+    const requestId = catalogRequestRef.current;
+    const activeFilters = catalogFiltersRef.current;
+    catalogLoadingMoreRef.current = true;
+    setChallengesLoadingMore(true);
+    setChallengesError(null);
+    try {
+      const response = await api.listChallenges({ ...activeFilters, cursor, limit: CATALOG_PAGE_SIZE });
+      if (requestId !== catalogRequestRef.current || getArenaAccessToken() !== authToken) return;
+      const mapped = response.items.map(item => {
+        const cached = challengeCacheRef.current[item.slug];
+        return cached && cached.revisionId === item.revisionId ? cached : mapChallengeListItem(item);
+      });
+      setChallenges(prev => {
+        const seen = new Set(prev.map(c => c.id));
+        return [...prev, ...mapped.filter(c => !seen.has(c.id))];
+      });
+      challengesNextCursorRef.current = response.nextCursor;
+      setChallengesNextCursor(response.nextCursor);
+      setAvailableTechnologies(prev => {
+        const next = new Set(prev);
+        for (const item of response.items) {
+          if (item.technology) next.add(item.technology);
+        }
+        return next.size === prev.length ? prev : Array.from(next);
+      });
+    } catch (err) {
+      if (requestId !== catalogRequestRef.current || getArenaAccessToken() !== authToken) return;
+      setChallengesError(toFriendlyError(err));
+    } finally {
+      if (requestId === catalogRequestRef.current) {
+        catalogLoadingMoreRef.current = false;
+        setChallengesLoadingMore(false);
+      }
     }
   }, [api, authToken]);
 
@@ -249,7 +326,9 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
         setChallengeCache(prev => ({ ...prev, [slug]: mapped }));
         setChallenges(prev => {
           const exists = prev.some(c => c.id === slug);
-          return exists ? prev.map(c => (c.id === slug ? mapped : c)) : [...prev, mapped];
+          if (exists) return prev.map(c => (c.id === slug ? mapped : c));
+          const hasFilters = Boolean(catalogFiltersRef.current.difficulty || catalogFiltersRef.current.tech);
+          return hasFilters ? prev : [...prev, mapped];
         });
         return mapped;
       } catch (err) {
@@ -648,8 +727,9 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
           name: entry.displayName || entry.userId,
           level: levelInfo(entry.xp).level,
           xp: entry.xp,
+          badges: typeof entry.badges === 'number' ? entry.badges : entry.score,
         })),
-        you: res.you ? { rank: res.you.rank, xp: res.you.xp } : null,
+        you: res.you ? { rank: res.you.rank, xp: res.you.xp, score: res.you.score } : null,
         totalEligible: res.totalEligible,
         stale: res.stale,
         asOf: res.asOf,
@@ -684,7 +764,11 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     hydrating,
     challenges,
     challengesLoading,
+    challengesLoadingMore,
+    challengesHasMore: Boolean(challengesNextCursor),
     challengesError,
+    challengeFilters,
+    availableTechnologies,
     authRequired: !authSubject || Boolean(authError),
     authError,
     attempt,
@@ -699,6 +783,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     serverClockOffsetMs,
     clearActionError: () => setActionError(null),
     refreshCatalog,
+    loadMoreChallenges,
     loadChallengeDetail,
     refreshProgress,
     loadLeaderboard,

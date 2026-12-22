@@ -2,6 +2,7 @@ import { createContext } from 'react';
 import type {
   Attempt,
   Challenge,
+  ChallengeFilters,
   CompletedRun,
   LeaderboardPeriod,
   Profile,
@@ -13,7 +14,11 @@ export interface ArenaContextValue {
   hydrating: boolean;
   challenges: Challenge[];
   challengesLoading: boolean;
+  challengesLoadingMore: boolean;
+  challengesHasMore: boolean;
   challengesError: string | null;
+  challengeFilters: ChallengeFilters;
+  availableTechnologies: string[];
   authRequired: boolean;
   authError: string | null;
   attempt: Attempt | null;
@@ -27,7 +32,8 @@ export interface ArenaContextValue {
   actionError: string | null;
   serverClockOffsetMs: number;
   clearActionError: () => void;
-  refreshCatalog: () => Promise<void>;
+  refreshCatalog: (filters?: ChallengeFilters) => Promise<void>;
+  loadMoreChallenges: () => Promise<void>;
   loadChallengeDetail: (slug: string) => Promise<Challenge | undefined>;
   refreshProgress: () => Promise<void>;
   loadLeaderboard: (period: LeaderboardPeriod['id'], limit?: number) => Promise<LeaderboardPeriod>;
