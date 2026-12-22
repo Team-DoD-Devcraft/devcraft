@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type {} from 'vitest/jsdom';
+import { useState } from 'react';
 import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -749,5 +750,178 @@ describe('ArenaOverview filtering and pagination', () => {
     act(() => within(diffGroup).getByRole('button', { name: 'All' }).click());
     await screen.findByRole('alert');
     expect(screen.getByRole('alert').textContent).toContain('Catalog temporarily unavailable');
+  });
+
+  it('ISSUE 1: preserves unsaved editor code, session, deadline, and lives across same-user token refresh without remounting', async () => {
+    const first = token('alice');
+    const refreshed = token('alice', 7200);
+    const bob = token('bob');
+    let mountCount = 0;
+
+    mockBackend({ [first]: 'alice', [refreshed]: 'alice', [bob]: 'bob' }, ({ path, user }) => {
+      if (path === '/api/v1/arena/sessions/active') {
+        return user === 'alice'
+          ? Response.json(session({ id: 'session-alice', livesRemaining: 2 }))
+          : Response.json({ error: 'No session' }, { status: 404 });
+      }
+    });
+
+    function EditorProbe() {
+      const { attempt, updateCode } = useArena();
+      const [mounted] = useState(() => ++mountCount);
+      return (
+        <div>
+          <output data-testid="mount-id">{mounted}</output>
+          <output data-testid="session-id">{attempt?.sessionId ?? 'none'}</output>
+          <output data-testid="lives">{attempt?.livesLeft ?? -1}</output>
+          <output data-testid="deadline">{attempt?.deadline ?? 0}</output>
+          <output data-testid="code">{attempt?.code ?? ''}</output>
+          <button type="button" onClick={() => updateCode('return n + 42;')}>
+            Edit Code
+          </button>
+        </div>
+      );
+    }
+
+    setAccessToken(first);
+    render(
+      <MemoryRouter>
+        <ArenaProvider>
+          <EditorProbe />
+        </ArenaProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('session-id').textContent).toBe('session-alice'));
+    const initialDeadline = screen.getByTestId('deadline').textContent;
+    expect(screen.getByTestId('lives').textContent).toBe('2');
+    expect(mountCount).toBe(1);
+
+    act(() => screen.getByRole('button', { name: 'Edit Code' }).click());
+    expect(screen.getByTestId('code').textContent).toBe('return n + 42;');
+
+    // Same-user token refresh must not remount ArenaSession or lose unsaved code.
+    act(() => setAccessToken(refreshed));
+    await waitFor(() => expect(sockets[sockets.length - 1].readAuth()).toEqual({ token: refreshed }));
+    expect(mountCount).toBe(1);
+    expect(screen.getByTestId('session-id').textContent).toBe('session-alice');
+    expect(screen.getByTestId('deadline').textContent).toBe(initialDeadline);
+    expect(screen.getByTestId('lives').textContent).toBe('2');
+    expect(screen.getByTestId('code').textContent).toBe('return n + 42;');
+
+    // Account switch must remount and clear previous user's state.
+    act(() => setAccessToken(bob));
+    await waitFor(() => expect(screen.getByTestId('session-id').textContent).toBe('none'));
+    expect(mountCount).toBe(2);
+    expect(screen.getByTestId('code').textContent).toBe('');
+  });
+
+  it('ISSUE 2: clears stale challenge cards on filter failure, supports Retry, and preserves results on Load More failure', async () => {
+    const alice = token('alice');
+    const beginnerPage1 = [catalogItem('beg-1', 'Beginner Alpha', 'React', 'Beginner', 0)];
+    const beginnerPage2 = [catalogItem('beg-2', 'Beginner Beta', 'React', 'Beginner', 1)];
+    const advancedItems = [catalogItem('adv-1', 'Advanced Gamma', 'Node.js', 'Advanced', 2)];
+
+    let failAdvanced = true;
+    let failLoadMore = true;
+
+    mockBackend({ [alice]: 'alice' }, ({ path, url }) => {
+      if (path !== '/api/v1/arena/challenges') return;
+      const diff = url.searchParams.get('difficulty');
+      const cursor = url.searchParams.get('cursor');
+      if (diff === 'Advanced') {
+        if (failAdvanced) {
+          return Response.json({ error: 'Filter query failed' }, { status: 503 });
+        }
+        return Response.json({ items: advancedItems, nextCursor: null });
+      }
+      if (cursor === 'page-2') {
+        if (failLoadMore) {
+          return Response.json({ error: 'Pagination failed' }, { status: 503 });
+        }
+        return Response.json({ items: beginnerPage2, nextCursor: null });
+      }
+      return Response.json({ items: beginnerPage1, nextCursor: 'page-2' });
+    });
+
+    setAccessToken(alice);
+    renderOverview();
+    await screen.findByRole('heading', { name: 'Beginner Alpha' });
+
+    // Load More failure preserves existing page 1 results and retries cleanly.
+    act(() => screen.getByRole('button', { name: 'Load More' }).click());
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Pagination failed');
+    expect(screen.getByRole('heading', { name: 'Beginner Alpha' })).toBeTruthy();
+
+    failLoadMore = false;
+    act(() => screen.getByRole('button', { name: 'Retry' }).click());
+    await screen.findByRole('heading', { name: 'Beginner Beta' });
+
+    // Filter failure must clear Beginner cards (never show them under Advanced) and allow Retry.
+    const diffGroup = screen.getByRole('group', { name: 'Filter by difficulty' });
+    act(() => within(diffGroup).getByRole('button', { name: 'Advanced' }).click());
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Filter query failed');
+    expect(screen.queryByRole('heading', { name: 'Beginner Alpha' })).toBeNull();
+    expect(screen.queryByText('No challenges match the selected filters.')).toBeNull();
+
+    failAdvanced = false;
+    act(() => screen.getAllByRole('button', { name: 'Retry' })[0].click());
+    await screen.findByRole('heading', { name: 'Advanced Gamma' });
+  });
+
+  it('ISSUE 3: prevents stale or failed leaderboard tabs from showing previous period data and supports Retry', async () => {
+    const alice = token('alice');
+    const slowDaily = pendingResponse();
+    let failWeekly = true;
+
+    mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/global')) {
+        return Response.json({
+          ...board(300, 1),
+          entries: [{ rank: 1, userId: 'global-user', displayName: 'Global Leader', score: 300, xp: 300 }],
+        });
+      }
+      if (path.endsWith('/daily')) return slowDaily.promise;
+      if (path.endsWith('/weekly')) {
+        if (failWeekly) {
+          return Response.json({ error: 'Weekly board unavailable' }, { status: 503 });
+        }
+        return Response.json({
+          ...board(180, 1),
+          period: 'weekly',
+          entries: [{ rank: 1, userId: 'weekly-user', displayName: 'Weekly Leader', score: 180, xp: 180 }],
+        });
+      }
+    });
+
+    setAccessToken(alice);
+    renderLeaderboard();
+    await screen.findByRole('row', { name: /Global Leader/ });
+
+    // Rapid switch: Global -> Daily (slow) -> Weekly (fails).
+    act(() => screen.getByRole('tab', { name: 'Daily' }).click());
+    act(() => screen.getByRole('tab', { name: 'Weekly' }).click());
+
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Weekly board unavailable');
+    expect(screen.queryByText('Global Leader')).toBeNull();
+    expect(screen.getByText('Unable to load weekly rankings.')).toBeTruthy();
+
+    // Resolve slow Daily out-of-order — must NOT overwrite Weekly tab.
+    await act(async () => {
+      slowDaily.resolve(Response.json({
+        ...board(90, 1),
+        period: 'daily',
+        entries: [{ rank: 1, userId: 'daily-user', displayName: 'Daily Leader', score: 90, xp: 90 }],
+      }));
+    });
+    expect(screen.queryByText('Daily Leader')).toBeNull();
+
+    // Retry Weekly succeeds and renders Weekly Leader.
+    failWeekly = false;
+    act(() => screen.getByRole('button', { name: 'Retry' }).click());
+    await screen.findByRole('row', { name: /Weekly Leader/ });
   });
 });

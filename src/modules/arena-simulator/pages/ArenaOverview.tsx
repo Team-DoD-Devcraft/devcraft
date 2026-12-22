@@ -72,7 +72,11 @@ export function ArenaOverview() {
             </span>
           </div>
           {!authRequired && (
-            <Button onClick={() => void refreshCatalog()} variant="outline" size="sm">
+            <Button
+              onClick={() => void (challenges.length > 0 && challengesHasMore ? loadMoreChallenges() : refreshCatalog())}
+              variant="outline"
+              size="sm"
+            >
               Retry
             </Button>
           )}
@@ -260,6 +264,13 @@ export function ArenaOverview() {
 
         {challengesLoading && challenges.length === 0 ? (
           <p className="mt-6 text-sm text-muted">Fetching challenges from backend…</p>
+        ) : challengesError && challenges.length === 0 ? (
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warn-200 bg-warn-50/60 p-6 text-sm text-ink">
+            <span>Unable to load challenges. {challengesError}</span>
+            <Button onClick={() => void refreshCatalog()} variant="outline" size="sm">
+              Retry
+            </Button>
+          </div>
         ) : challenges.length === 0 ? (
           <div className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-white p-6 text-sm text-muted">
             <span>
