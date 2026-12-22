@@ -11,7 +11,7 @@ export function Logo({ inverted = false }: LogoProps) {
         className={`text-lg font-semibold tracking-tight ${
         inverted ? "text-white" : "text-ink"}`
         }>
-        
+
         DevCraft
       </span>
     </a>);

@@ -9,48 +9,27 @@ import {
   MailIcon,
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
-import {
-  parseUserFromInput,
-  resolveAccountForLogin,
-  saveStoredUser,
-  type UserRole,
-} from "../../../utils/auth";
+import { establish, safeRedirect } from "../../../utils/centralSession";
 
 export function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const rawRedirect = searchParams.get("redirect");
-  const hasExplicitRedirect = Boolean(rawRedirect && rawRedirect.startsWith("/"));
-  const targetPath = hasExplicitRedirect ? rawRedirect! : "/dashboard";
-  const redirectQuery = hasExplicitRedirect ? `?redirect=${encodeURIComponent(rawRedirect!)}` : "";
-
+  const destination = safeRedirect(searchParams.get("redirect"));
+  const redirectQuery = "?redirect=" + encodeURIComponent(destination);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  function getDestination(resolvedRole: UserRole) {
-    if (resolvedRole === "admin") return "/admin";
-    if (hasExplicitRedirect) return rawRedirect!;
-    return resolvedRole === "mentor" ? "/mentorship" : "/dashboard";
-  }
-
-  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+  const [error, setError] = useState("");
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const user = resolveAccountForLogin(email);
-    saveStoredUser(user);
-    navigate(getDestination(user.role));
+    try {
+      await establish("login", { email, password });
+      navigate(destination, { replace: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Request failed.");
+    }
   }
-
-  function handleGithubLogin() {
-    saveStoredUser(parseUserFromInput("github-user@devcraft.io", undefined, "student"));
-    navigate(getDestination("student"));
-  }
-
-  function handleGoogleLogin() {
-    saveStoredUser(parseUserFromInput("google-user@gmail.com", undefined, "student"));
-    navigate(getDestination("student"));
-  }
-
   return (
     <AuthLayout
       mode="login"
@@ -60,7 +39,8 @@ export function Login() {
       <div className="space-y-2.5">
         <button
           type="button"
-          onClick={handleGoogleLogin}
+          disabled
+          title="Provider unavailable"
           className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-line bg-white px-4 py-3 text-sm font-semibold text-ink shadow-sm transition-colors hover:bg-subtle"
         >
           <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
@@ -86,7 +66,8 @@ export function Login() {
 
         <button
           type="button"
-          onClick={handleGithubLogin}
+          disabled
+          title="Provider unavailable"
           className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-line bg-white px-4 py-3 text-sm font-semibold text-ink shadow-sm transition-colors hover:bg-subtle"
         >
           <GithubIcon className="h-4 w-4" />
@@ -94,7 +75,7 @@ export function Login() {
         </button>
 
         <p className="text-center text-[11px] text-muted">
-          Google &amp; GitHub login are for Student accounts only.
+          Google and GitHub sign-in are currently unavailable.
         </p>
       </div>
 
@@ -104,9 +85,13 @@ export function Login() {
         <div className="h-px flex-1 bg-line" />
       </div>
 
+      {error && <p role="alert">{error}</p>}
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
-          <label htmlFor="login-email" className="block text-xs font-semibold text-ink">
+          <label
+            htmlFor="login-email"
+            className="block text-xs font-semibold text-ink"
+          >
             Email address
           </label>
           <div className="relative mt-1.5">
@@ -125,7 +110,10 @@ export function Login() {
 
         <div>
           <div className="flex items-center justify-between">
-            <label htmlFor="login-password" className="block text-xs font-semibold text-ink">
+            <label
+              htmlFor="login-password"
+              className="block text-xs font-semibold text-ink"
+            >
               Password
             </label>
             <Link
@@ -152,7 +140,11 @@ export function Login() {
               aria-label={showPassword ? "Hide password" : "Show password"}
               className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
             >
-              {showPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+              {showPassword ? (
+                <EyeOffIcon className="h-4 w-4" />
+              ) : (
+                <EyeIcon className="h-4 w-4" />
+              )}
             </button>
           </div>
         </div>
@@ -168,7 +160,10 @@ export function Login() {
 
       <p className="mt-6 text-center text-xs text-muted">
         New to DevCraft?{" "}
-        <Link to={`/signup${redirectQuery}`} className="font-semibold text-brand hover:underline">
+        <Link
+          to={`/signup${redirectQuery}`}
+          className="font-semibold text-brand hover:underline"
+        >
           Create account
         </Link>
       </p>

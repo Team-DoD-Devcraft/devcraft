@@ -92,7 +92,7 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
       editor.dispose();
       editorRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+
   }, []);
 
   useEffect(() => {

@@ -24,7 +24,7 @@ export function RotatingWord({ words, interval = 2600 }: RotatingWordProps) {
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: "-100%", opacity: 0 }}
           transition={{ duration: 0.3, ease: easeOut }}>
-          
+
           {words[index]}
         </motion.span>
       </AnimatePresence>

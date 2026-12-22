@@ -14,7 +14,7 @@ function Row({ outlined }: {outlined?: boolean;}) {
           outlined ? "text-transparent" : "text-ink"}`
           }
           style={outlined ? { WebkitTextStroke: "1.5px rgba(31,94,255,0.55)" } : undefined}>
-          
+
             {w}
           </span>
           <span className="font-mono text-3xl text-brand md:text-5xl">&lt;/&gt;</span>
@@ -37,7 +37,7 @@ export function ScrollMarquee() {
       ref={ref}
       aria-hidden
       className="select-none overflow-hidden border-t border-line py-14 md:py-20">
-      
+
       <motion.div style={{ x: x1 }} className="flex whitespace-nowrap">
         <Row />
       </motion.div>

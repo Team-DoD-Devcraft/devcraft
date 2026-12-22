@@ -15,21 +15,21 @@ export function SplitHeading({ text, className }: SplitHeadingProps) {
         whileInView="show"
         viewport={{ once: true, margin: "-60px" }}
         variants={{ show: { transition: { staggerChildren: 0.06 } } }}>
-        
+
         {words.map((word, i) =>
         <span
           key={`${word}-${i}`}
           className={`inline-block overflow-hidden pb-1 align-bottom ${
           i < words.length - 1 ? "mr-[0.25em]" : ""}`
           }>
-          
+
             <motion.span
             className="inline-block"
             variants={{
               hidden: { y: "110%", rotate: 4 },
               show: { y: 0, rotate: 0, transition: { duration: 0.3, ease: easeOut } }
             }}>
-            
+
               {word}
             </motion.span>
           </span>

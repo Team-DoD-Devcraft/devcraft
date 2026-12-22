@@ -29,19 +29,19 @@ export function CallToAction() {
         ref={ref}
         style={{ scale, borderRadius: radius, opacity }}
         className="relative mx-auto max-w-6xl overflow-hidden bg-brand px-8 py-16 text-center md:py-24">
-        
+
         <motion.div
           aria-hidden
           style={{ rotate: iconRotate, y: iconY }}
           className="pointer-events-none absolute -right-10 top-1/2 -mt-24 hidden text-white/10 md:block">
-          
+
           <CodeXmlIcon className="h-48 w-48" strokeWidth={1.5} />
         </motion.div>
         <motion.div
           aria-hidden
           style={{ rotate: iconRotate, y: contentY }}
           className="pointer-events-none absolute -left-8 bottom-6 hidden text-white/10 md:block">
-          
+
           <CodeXmlIcon className="h-28 w-28" strokeWidth={1.5} />
         </motion.div>
 
@@ -59,7 +59,7 @@ export function CallToAction() {
             onMouseLeave={magnet.onMouseLeave}
             whileTap={{ scale: 0.97 }}
             className="group relative mt-8 inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-white px-7 py-3.5 text-sm font-medium text-brand shadow-[0_12px_30px_-12px_rgba(11,20,48,0.5)] transition-colors duration-150 hover:bg-brand-tint">
-            
+
             Create account
             <ArrowRightIcon className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" />
           </MotionLink>
@@ -68,7 +68,7 @@ export function CallToAction() {
             <Link
               to="/login"
               className="font-medium text-white underline decoration-white/40 underline-offset-4 transition-[text-decoration-color] duration-150 hover:decoration-white">
-              
+
               Log in
             </Link>
           </p>

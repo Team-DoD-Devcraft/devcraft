@@ -19,7 +19,7 @@ export function DashboardPreview() {
       className="overflow-hidden rounded-2xl border border-line bg-white shadow-[0_30px_70px_-28px_rgba(11,20,48,0.35)]"
       aria-label="Preview of the DevCraft learner dashboard"
       role="img">
-      
+
       <div className="flex">
         {/* Sidebar */}
         <aside className="hidden w-40 shrink-0 bg-navy p-3 sm:block" onMouseLeave={() => setActiveItem(0)}>
@@ -35,7 +35,7 @@ export function DashboardPreview() {
               className={`relative cursor-default rounded-md px-2 py-1.5 text-[10px] transition-colors duration-150 ${
               activeItem === i ? "font-medium text-white" : "text-white/55"}`
               }>
-              
+
                 {activeItem === i &&
               <motion.span
                 layoutId="dash-sidebar-active"
@@ -64,7 +64,7 @@ export function DashboardPreview() {
                   animate={inView ? { scale: 1, opacity: 1 } : {}}
                   transition={{ delay: 1.6, duration: 0.2, ease: easeOut }}
                   className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-brand" />
-                
+
               </span>
               <span className="flex h-5 w-5 items-center justify-center rounded-full bg-brand text-[9px] font-semibold text-white">
                 K
@@ -86,7 +86,7 @@ export function DashboardPreview() {
                   initial={{ scaleX: 0 }}
                   animate={inView ? { scaleX: 0.5 } : {}}
                   transition={{ delay: 0.6, duration: 1, ease: easeOut }} />
-                
+
               </div>
               <div className="mt-3 rounded-md bg-brand py-1.5 text-center text-[10px] font-medium text-white">
                 Continue learning
@@ -106,7 +106,7 @@ export function DashboardPreview() {
                   className={`flex h-3.5 w-3.5 items-center justify-center rounded-full ${
                   d.done ? "bg-brand" : "bg-line"}`
                   }>
-                  
+
                     {d.done && <CheckIcon className="h-2 w-2 text-white" strokeWidth={3} />}
                   </motion.span>
                 )}

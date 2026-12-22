@@ -6,6 +6,7 @@ import { useArena } from '../hooks/useArena';
 import { heroWords, marqueeWords } from '../data/navigation';
 import { Typewriter } from '../components/Typewriter';
 import { ScrollMarquee } from '../components/ScrollMarquee';
+import { LocalDraftPreview } from '../components/LocalDraftPreview';
 import { ChallengeCard } from '../components/ChallengeCard';
 import { Button } from '../components/ui/Button';
 import { Reveal } from '../../../components/ui/Reveal';
@@ -150,6 +151,8 @@ export function ArenaOverview() {
           <StatTile icon={StarIcon} tone="warn" label="Arena XP earned" value={<CountUp value={profile.arenaXp} />} />
         </Reveal>
       </section>
+
+      {import.meta.env.DEV && import.meta.env.MODE === 'development' && import.meta.env.VITE_ARENA_DRAFT_PREVIEW === 'true' && <LocalDraftPreview />}
 
       <section aria-labelledby="available" className="rounded-3xl border border-line bg-white/70 p-5 backdrop-blur-sm sm:p-7">
         <div className="flex items-center justify-between">

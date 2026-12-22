@@ -28,7 +28,7 @@ export function Footer() {
                   <a
                   href={link.href}
                   className="group relative text-sm text-white/70 transition-colors duration-150 hover:text-white">
-                  
+
                     {link.label}
                     <span className="absolute inset-x-0 -bottom-1 h-px origin-left scale-x-0 bg-brand transition-transform duration-200 group-hover:scale-x-100" />
                   </a>
@@ -43,7 +43,7 @@ export function Footer() {
               href="#"
               aria-label={label}
               className="flex h-9 w-9 items-center justify-center rounded-lg border border-white/10 text-white/70 transition-[background-color,border-color,color,transform] duration-150 hover:-translate-y-0.5 hover:border-brand hover:bg-brand hover:text-white active:scale-95">
-              
+
                 <Icon className="h-4 w-4" />
               </a>
             )}

@@ -23,7 +23,7 @@ export function BackToTop() {
         whileHover={{ y: -3 }}
         whileTap={{ scale: 0.94 }}
         className="fixed bottom-6 right-6 z-40 flex h-11 w-11 items-center justify-center rounded-full bg-navy text-white shadow-lg shadow-navy/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2">
-        
+
           <ArrowUpIcon className="h-4 w-4" />
         </motion.button>
       }

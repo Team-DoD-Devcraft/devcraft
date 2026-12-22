@@ -19,7 +19,7 @@ export function LearningSpaces() {
           <SplitHeading
             text="Everything you need to keep moving."
             className="text-3xl font-semibold tracking-tight text-ink md:text-5xl md:leading-[1.1]" />
-          
+
           <Reveal delay={0.2}>
             <p className="mt-4 max-w-sm text-muted">
               Five focused spaces, each designed for a different part of becoming a developer.
@@ -36,7 +36,7 @@ export function LearningSpaces() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -10 }}
                   transition={{ duration: 0.2, ease: easeOut }}>
-                  
+
                 <span className="flex h-11 w-11 items-center justify-center rounded-lg bg-brand text-white">
                   <FeaturedIcon className="h-5 w-5" />
                 </span>
@@ -70,13 +70,13 @@ export function LearningSpaces() {
                 y={0}
                 x={64}
                 className={i > 0 ? "border-t border-line" : ""}>
-                
+
                   <Link
                   to={`/login?redirect=${encodeURIComponent(space.to)}`}
                   onMouseEnter={() => setHovered(i)}
                   onFocus={() => setHovered(i)}
                   className="group relative flex items-center gap-5 px-4 py-6 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand">
-                  
+
                     {isActive &&
                   <motion.span
                     layoutId="spaces-hover"

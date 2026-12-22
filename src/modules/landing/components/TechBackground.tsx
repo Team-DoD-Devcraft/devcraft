@@ -191,7 +191,7 @@ export function TechBackground() {
           maskImage: "radial-gradient(ellipse 80% 70% at 50% 40%, #000 30%, transparent 100%)",
           WebkitMaskImage: "radial-gradient(ellipse 80% 70% at 50% 40%, #000 30%, transparent 100%)"
         }} />
-      
+
       <canvas ref={canvasRef} className="absolute inset-0" />
     </div>);
 

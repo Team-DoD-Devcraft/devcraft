@@ -29,7 +29,7 @@ export function Reveal({
       whileInView={{ opacity: 1, y: 0, x: 0, scale: 1 }}
       viewport={{ once: true, margin: "-80px" }}
       transition={{ duration: 0.3, ease: easeOut, delay }}>
-      
+
       {children}
     </Component>);
 

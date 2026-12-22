@@ -27,14 +27,14 @@ export function Hero() {
           variants={stagger(0.1, 0.07)}
           initial="hidden"
           animate="show">
-          
+
           <motion.p variants={fadeUp} className="text-sm font-medium text-brand">
             Guided MERN stack learning
           </motion.p>
           <motion.h1
             variants={fadeUp}
             className="mt-5 text-5xl font-semibold leading-[1.08] tracking-tightest text-ink md:text-6xl">
-            
+
             Turn what you learn into what you <RotatingWord words={heroWords} />
           </motion.h1>
           <motion.p variants={fadeUp} className="mt-6 max-w-md text-lg leading-relaxed text-muted">
@@ -45,14 +45,14 @@ export function Hero() {
             <Link
               to="/signup"
               className="group inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-brand px-6 py-3 text-sm font-medium text-white shadow-[0_10px_24px_-10px_rgba(31,94,255,0.7)] transition-[background-color,transform,box-shadow] duration-150 hover:-translate-y-0.5 hover:bg-brand-hover hover:shadow-[0_14px_28px_-10px_rgba(31,94,255,0.8)] active:translate-y-0 active:scale-[0.98]">
-              
+
               Start learning
               <ArrowRightIcon className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" />
             </Link>
             <a
               href="#how-it-works"
               className="group inline-flex items-center gap-2 whitespace-nowrap text-sm font-medium text-ink transition-colors duration-150 hover:text-brand">
-              
+
               <PlayCircleIcon className="h-5 w-5 text-brand transition-transform duration-200 group-hover:scale-110" />
               See how it works
             </a>
@@ -67,7 +67,7 @@ export function Hero() {
             transformPerspective: 1200
           }}
           className="relative">
-          
+
           <motion.div
             initial={{ opacity: 0, y: 24, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -75,7 +75,7 @@ export function Hero() {
             style={{ rotateX: tilt.rotateX, rotateY: tilt.rotateY, transformPerspective: 1200 }}
             onMouseMove={tilt.onMouseMove}
             onMouseLeave={tilt.onMouseLeave}>
-            
+
             <DashboardPreview />
           </motion.div>
 
@@ -86,12 +86,12 @@ export function Hero() {
             transition={{ duration: 0.3, ease: easeOut, delay: 1.1 }}
             className="absolute -bottom-5 -left-4 hidden sm:block"
             aria-hidden>
-            
+
             <motion.div
               animate={{ y: [0, -6, 0] }}
               transition={{ duration: 4, ease: "easeInOut", repeat: Infinity }}
               className="flex items-center gap-3 rounded-xl border border-line bg-white px-4 py-3 shadow-[0_16px_40px_-16px_rgba(11,20,48,0.3)]">
-              
+
               <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand text-white">
                 <SparklesIcon className="h-4 w-4" />
               </span>
