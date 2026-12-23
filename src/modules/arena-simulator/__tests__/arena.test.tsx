@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type {} from 'vitest/jsdom';
+import { useState } from 'react';
 import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +10,7 @@ import { getAccessToken, setAccessToken, TOKEN_STORAGE_KEY } from '../../../util
 import { ArenaProvider } from '../contexts/ArenaProvider';
 import { useArena } from '../hooks/useArena';
 import { useCountdown } from '../hooks/useCountdown';
+import { ArenaOverview } from '../pages/ArenaOverview';
 import { Leaderboard } from '../pages/Leaderboard';
 import { arenaApi } from '../services/arenaApi';
 import type { BackendChallengeDetail } from '../services/arenaApi';
@@ -135,6 +137,11 @@ beforeEach(() => {
   // Newer Node versions also expose storage globals. Use jsdom's per-test-origin stores.
   vi.stubGlobal('localStorage', jsdom.window.localStorage);
   vi.stubGlobal('sessionStorage', jsdom.window.sessionStorage);
+  vi.stubGlobal('IntersectionObserver', class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
   window.localStorage.clear();
   window.sessionStorage.clear();
 });
@@ -240,7 +247,7 @@ describe('Arena authentication', () => {
     expect(result.current.badges[0].badgeKey).toBe('bob');
     expect(oldSocket.disconnect).toHaveBeenCalledTimes(1);
     expect(oldSocket.readAuth()).toEqual({ token: null });
-    const newSocket = sockets.at(-1);
+    const newSocket = sockets[sockets.length - 1];
     expect(newSocket.readAuth()).toEqual({ token: bob });
     act(() => {
       newSocket.receive('connect');
@@ -267,7 +274,7 @@ describe('Arena authentication', () => {
     const inFlight = result.current.refreshProgress();
 
     act(() => setAccessToken(refreshed));
-    await waitFor(() => expect(sockets.at(-1).readAuth()).toEqual({ token: refreshed }));
+    await waitFor(() => expect(sockets[sockets.length - 1].readAuth()).toEqual({ token: refreshed }));
     await act(async () => {
       rejected.resolve(Response.json({ error: 'Unauthorized' }, { status: 401 }));
       await inFlight;
@@ -278,7 +285,7 @@ describe('Arena authentication', () => {
     expect(oldConnection.disconnect).toHaveBeenCalledTimes(1);
     expect(oldConnection.readAuth()).toEqual({ token: null });
 
-    const currentConnection = sockets.at(-1);
+    const currentConnection = sockets[sockets.length - 1];
     act(() => currentConnection.receive('auth.expired'));
     expect(getAccessToken()).toBeNull();
     expect(result.current.attempt).toBeNull();
@@ -295,7 +302,7 @@ describe('Arena authentication', () => {
       return <output>{profile.subject ?? 'Signed out'}</output>;
     }
     render(
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TopBar onOpenMenu={() => undefined} />
         <ArenaProvider><AccountStatus /></ArenaProvider>
       </MemoryRouter>,
@@ -475,7 +482,7 @@ function renderLeaderboard() {
   vi.stubGlobal('IntersectionObserver', IntersectionObserver);
   return render(
     <ArenaProvider>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <RefreshProgressButton />
         <Leaderboard />
       </MemoryRouter>
@@ -551,5 +558,370 @@ describe('Arena leaderboard snapshots', () => {
     act(() => screen.getByRole('tab', { name: 'Daily' }).click());
     await screen.findByRole('alert');
     expect(screen.getByRole('alert').textContent).toContain('Leaderboard storage unavailable');
+  });
+
+  it('supports the Badges tab with badge standings, personal row, and tab navigation', async () => {
+    const alice = token('alice');
+    const network = mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/me/progress')) {
+        return Response.json({ ...progress('alice', 250), activeBadgeCount: 2 });
+      }
+      if (path.endsWith('/global')) return Response.json(board(250, 1));
+      if (path.endsWith('/weekly')) return Response.json({ ...board(180, 2), period: 'weekly' });
+      if (path.endsWith('/badges')) {
+        return Response.json({
+          period: 'badges',
+          periodKey: 'all',
+          entries: [
+            { rank: 1, userId: 'bob', displayName: 'Badge Bob', score: 3, badges: 3, xp: 400 },
+            { rank: 2, userId: 'alice', displayName: 'Snapshot Alice', score: 2, badges: 2, xp: 250 },
+          ],
+          you: { rank: 2, score: 2, xp: 250 },
+          totalEligible: 2,
+          stale: false,
+          asOf: '2026-12-13T18:30:02.000Z',
+          lastUpdatedAt: '2026-12-13T18:30:02.000Z',
+          nextUpdateAt: '2026-12-14T18:30:00.000Z',
+          scheduleTimezone: 'Asia/Colombo',
+        });
+      }
+    });
+    setAccessToken(alice);
+    renderLeaderboard();
+    await screen.findByRole('row', { name: /Snapshot Alice/ });
+
+    act(() => screen.getByRole('tab', { name: 'Weekly' }).click());
+    await screen.findByText('Weekly XP');
+
+    act(() => screen.getByRole('tab', { name: 'Badges' }).click());
+    const bobRow = await screen.findByRole('row', { name: /Badge Bob/ });
+    expect(within(bobRow).getByText('3 badges')).toBeTruthy();
+    const aliceRow = screen.getByRole('row', { name: /Snapshot Alice/ });
+    expect(within(aliceRow).getByText('2 badges')).toBeTruthy();
+    expect(screen.getByText('Personal Badges (live): 2')).toBeTruthy();
+    expect(screen.getByText('#2')).toBeTruthy();
+    expect(network.mock.calls.some(([url]) => url.includes('/api/v1/leaderboards/badges'))).toBe(true);
+  });
+});
+
+function catalogItem(
+  slug: string,
+  title: string,
+  technology: string,
+  difficulty: 'Beginner' | 'Intermediate' | 'Advanced',
+  displayOrder: number,
+) {
+  return {
+    slug,
+    displayOrder,
+    revisionId: `rev-${slug}`,
+    revisionNumber: 1,
+    title,
+    technology,
+    difficulty,
+    description: `${title} description`,
+    baseXP: 100,
+    timeLimitSeconds: difficulty === 'Beginner' ? 300 : difficulty === 'Intermediate' ? 180 : 120,
+  };
+}
+
+function renderOverview() {
+  return render(
+    <ArenaProvider>
+      <MemoryRouter>
+        <ArenaOverview />
+      </MemoryRouter>
+    </ArenaProvider>,
+  );
+}
+
+describe('ArenaOverview filtering and pagination', () => {
+  it('supports difficulty, technology, combined filtering, clearing filters, and preserves active session', async () => {
+    const alice = token('alice');
+    const items = [
+      catalogItem('react-beg', 'React Counter', 'React', 'Beginner', 0),
+      catalogItem('node-int', 'Node Stream', 'Node.js', 'Intermediate', 1),
+      catalogItem('js-adv', 'JS Closure', 'JavaScript', 'Advanced', 2),
+      catalogItem('react-adv', 'React Concurrent', 'React', 'Advanced', 3),
+    ];
+    const network = mockBackend({ [alice]: 'alice' }, ({ path, url }) => {
+      if (path === '/api/v1/arena/sessions/active') return Response.json(session());
+      if (path === '/api/v1/arena/challenges') {
+        const diff = url.searchParams.get('difficulty');
+        const tech = url.searchParams.get('tech');
+        const filtered = items.filter(
+          item => (!diff || item.difficulty === diff) && (!tech || item.technology === tech),
+        );
+        return Response.json({ items: filtered, nextCursor: null });
+      }
+    });
+    setAccessToken(alice);
+    renderOverview();
+
+    await screen.findByRole('heading', { name: 'React Counter' });
+    expect(screen.getByText(/Active debug session in progress/)).toBeTruthy();
+
+    const diffGroup = screen.getByRole('group', { name: 'Filter by difficulty' });
+    const techGroup = screen.getByRole('group', { name: 'Filter by technology' });
+
+    // Difficulty filter
+    act(() => within(diffGroup).getByRole('button', { name: 'Advanced' }).click());
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'React Counter' })).toBeNull();
+      expect(screen.getByRole('heading', { name: 'JS Closure' })).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'React Concurrent' })).toBeTruthy();
+    });
+
+    // Combined difficulty + technology filter
+    act(() => within(techGroup).getByRole('button', { name: 'React' }).click());
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'JS Closure' })).toBeNull();
+      expect(screen.getByRole('heading', { name: 'React Concurrent' })).toBeTruthy();
+    });
+    expect(
+      network.mock.calls.some(([url]) =>
+        url.includes('difficulty=Advanced') && url.includes('tech=React'),
+      ),
+    ).toBe(true);
+
+    // Active debugging session remains intact across filtering
+    expect(screen.getByText(/Active debug session in progress/)).toBeTruthy();
+
+    // Clear filters
+    act(() => screen.getByRole('button', { name: 'Clear Filters' }).click());
+    await screen.findByRole('heading', { name: 'React Counter' });
+    expect(screen.getByRole('heading', { name: 'Node Stream' })).toBeTruthy();
+  });
+
+  it('supports cursor pagination, deduplicates appended items, discards stale responses, and handles empty/error states', async () => {
+    const alice = token('alice');
+    const page1 = [catalogItem('c-1', 'Challenge One', 'React', 'Beginner', 0)];
+    const page2 = [
+      catalogItem('c-1', 'Challenge One', 'React', 'Beginner', 0),
+      catalogItem('c-2', 'Challenge Two', 'Node.js', 'Intermediate', 1),
+    ];
+    const delayedStaleFilter = pendingResponse();
+    let failNext = false;
+
+    const network = mockBackend({ [alice]: 'alice' }, ({ path, url }) => {
+      if (path !== '/api/v1/arena/challenges') return;
+      if (failNext) {
+        failNext = false;
+        return Response.json({ error: 'Catalog temporarily unavailable' }, { status: 503 });
+      }
+      const diff = url.searchParams.get('difficulty');
+      const cursor = url.searchParams.get('cursor');
+      if (diff === 'Intermediate') return delayedStaleFilter.promise;
+      if (diff === 'Advanced') return Response.json({ items: [], nextCursor: null });
+      if (cursor === 'cursor-2') return Response.json({ items: page2, nextCursor: null });
+      return Response.json({ items: page1, nextCursor: 'cursor-2' });
+    });
+
+    setAccessToken(alice);
+    renderOverview();
+    await screen.findByRole('heading', { name: 'Challenge One' });
+
+    // Cursor pagination + deduplication
+    const loadMoreBtn = screen.getByRole('button', { name: 'Load More' });
+    act(() => loadMoreBtn.click());
+    await screen.findByRole('heading', { name: 'Challenge Two' });
+    expect(screen.getAllByRole('heading', { name: 'Challenge One' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Load More' })).toBeNull();
+    expect(network.mock.calls.some(([url]) => url.includes('cursor=cursor-2'))).toBe(true);
+
+    // Stale response protection: start Intermediate (slow), then immediately switch to Advanced (empty)
+    const diffGroup = screen.getByRole('group', { name: 'Filter by difficulty' });
+    act(() => within(diffGroup).getByRole('button', { name: 'Intermediate' }).click());
+    act(() => within(diffGroup).getByRole('button', { name: 'Advanced' }).click());
+    await screen.findByText('No challenges match the selected filters.');
+
+    // Resolve the stale Intermediate response after Advanced already settled — must be ignored
+    await act(async () => {
+      delayedStaleFilter.resolve(Response.json({
+        items: [catalogItem('stale-item', 'Stale Intermediate', 'Node.js', 'Intermediate', 9)],
+        nextCursor: 'stale-cursor',
+      }));
+    });
+    expect(screen.queryByRole('heading', { name: 'Stale Intermediate' })).toBeNull();
+    expect(screen.getByText('No challenges match the selected filters.')).toBeTruthy();
+
+    // API error state + retry
+    failNext = true;
+    act(() => within(diffGroup).getByRole('button', { name: 'All' }).click());
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Catalog temporarily unavailable');
+  });
+
+  it('ISSUE 1: preserves unsaved editor code, session, deadline, and lives across same-user token refresh without remounting', async () => {
+    const first = token('alice');
+    const refreshed = token('alice', 7200);
+    const bob = token('bob');
+    let mountCount = 0;
+
+    mockBackend({ [first]: 'alice', [refreshed]: 'alice', [bob]: 'bob' }, ({ path, user }) => {
+      if (path === '/api/v1/arena/sessions/active') {
+        return user === 'alice'
+          ? Response.json(session({ id: 'session-alice', livesRemaining: 2 }))
+          : Response.json({ error: 'No session' }, { status: 404 });
+      }
+    });
+
+    function EditorProbe() {
+      const { attempt, updateCode } = useArena();
+      const [mounted] = useState(() => ++mountCount);
+      return (
+        <div>
+          <output data-testid="mount-id">{mounted}</output>
+          <output data-testid="session-id">{attempt?.sessionId ?? 'none'}</output>
+          <output data-testid="lives">{attempt?.livesLeft ?? -1}</output>
+          <output data-testid="deadline">{attempt?.deadline ?? 0}</output>
+          <output data-testid="code">{attempt?.code ?? ''}</output>
+          <button type="button" onClick={() => updateCode('return n + 42;')}>
+            Edit Code
+          </button>
+        </div>
+      );
+    }
+
+    setAccessToken(first);
+    render(
+      <MemoryRouter>
+        <ArenaProvider>
+          <EditorProbe />
+        </ArenaProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => expect(screen.getByTestId('session-id').textContent).toBe('session-alice'));
+    const initialDeadline = screen.getByTestId('deadline').textContent;
+    expect(screen.getByTestId('lives').textContent).toBe('2');
+    expect(mountCount).toBe(1);
+
+    act(() => screen.getByRole('button', { name: 'Edit Code' }).click());
+    expect(screen.getByTestId('code').textContent).toBe('return n + 42;');
+
+    // Same-user token refresh must not remount ArenaSession or lose unsaved code.
+    act(() => setAccessToken(refreshed));
+    await waitFor(() => expect(sockets[sockets.length - 1].readAuth()).toEqual({ token: refreshed }));
+    expect(mountCount).toBe(1);
+    expect(screen.getByTestId('session-id').textContent).toBe('session-alice');
+    expect(screen.getByTestId('deadline').textContent).toBe(initialDeadline);
+    expect(screen.getByTestId('lives').textContent).toBe('2');
+    expect(screen.getByTestId('code').textContent).toBe('return n + 42;');
+
+    // Account switch must remount and clear previous user's state.
+    act(() => setAccessToken(bob));
+    await waitFor(() => expect(screen.getByTestId('session-id').textContent).toBe('none'));
+    expect(mountCount).toBe(2);
+    expect(screen.getByTestId('code').textContent).toBe('');
+  });
+
+  it('ISSUE 2: clears stale challenge cards on filter failure, supports Retry, and preserves results on Load More failure', async () => {
+    const alice = token('alice');
+    const beginnerPage1 = [catalogItem('beg-1', 'Beginner Alpha', 'React', 'Beginner', 0)];
+    const beginnerPage2 = [catalogItem('beg-2', 'Beginner Beta', 'React', 'Beginner', 1)];
+    const advancedItems = [catalogItem('adv-1', 'Advanced Gamma', 'Node.js', 'Advanced', 2)];
+
+    let failAdvanced = true;
+    let failLoadMore = true;
+
+    mockBackend({ [alice]: 'alice' }, ({ path, url }) => {
+      if (path !== '/api/v1/arena/challenges') return;
+      const diff = url.searchParams.get('difficulty');
+      const cursor = url.searchParams.get('cursor');
+      if (diff === 'Advanced') {
+        if (failAdvanced) {
+          return Response.json({ error: 'Filter query failed' }, { status: 503 });
+        }
+        return Response.json({ items: advancedItems, nextCursor: null });
+      }
+      if (cursor === 'page-2') {
+        if (failLoadMore) {
+          return Response.json({ error: 'Pagination failed' }, { status: 503 });
+        }
+        return Response.json({ items: beginnerPage2, nextCursor: null });
+      }
+      return Response.json({ items: beginnerPage1, nextCursor: 'page-2' });
+    });
+
+    setAccessToken(alice);
+    renderOverview();
+    await screen.findByRole('heading', { name: 'Beginner Alpha' });
+
+    // Load More failure preserves existing page 1 results and retries cleanly.
+    act(() => screen.getByRole('button', { name: 'Load More' }).click());
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Pagination failed');
+    expect(screen.getByRole('heading', { name: 'Beginner Alpha' })).toBeTruthy();
+
+    failLoadMore = false;
+    act(() => screen.getByRole('button', { name: 'Retry' }).click());
+    await screen.findByRole('heading', { name: 'Beginner Beta' });
+
+    // Filter failure must clear Beginner cards (never show them under Advanced) and allow Retry.
+    const diffGroup = screen.getByRole('group', { name: 'Filter by difficulty' });
+    act(() => within(diffGroup).getByRole('button', { name: 'Advanced' }).click());
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Filter query failed');
+    expect(screen.queryByRole('heading', { name: 'Beginner Alpha' })).toBeNull();
+    expect(screen.queryByText('No challenges match the selected filters.')).toBeNull();
+
+    failAdvanced = false;
+    act(() => screen.getAllByRole('button', { name: 'Retry' })[0].click());
+    await screen.findByRole('heading', { name: 'Advanced Gamma' });
+  });
+
+  it('ISSUE 3: prevents stale or failed leaderboard tabs from showing previous period data and supports Retry', async () => {
+    const alice = token('alice');
+    const slowDaily = pendingResponse();
+    let failWeekly = true;
+
+    mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/global')) {
+        return Response.json({
+          ...board(300, 1),
+          entries: [{ rank: 1, userId: 'global-user', displayName: 'Global Leader', score: 300, xp: 300 }],
+        });
+      }
+      if (path.endsWith('/daily')) return slowDaily.promise;
+      if (path.endsWith('/weekly')) {
+        if (failWeekly) {
+          return Response.json({ error: 'Weekly board unavailable' }, { status: 503 });
+        }
+        return Response.json({
+          ...board(180, 1),
+          period: 'weekly',
+          entries: [{ rank: 1, userId: 'weekly-user', displayName: 'Weekly Leader', score: 180, xp: 180 }],
+        });
+      }
+    });
+
+    setAccessToken(alice);
+    renderLeaderboard();
+    await screen.findByRole('row', { name: /Global Leader/ });
+
+    // Rapid switch: Global -> Daily (slow) -> Weekly (fails).
+    act(() => screen.getByRole('tab', { name: 'Daily' }).click());
+    act(() => screen.getByRole('tab', { name: 'Weekly' }).click());
+
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toContain('Weekly board unavailable');
+    expect(screen.queryByText('Global Leader')).toBeNull();
+    expect(screen.getByText('Unable to load weekly rankings.')).toBeTruthy();
+
+    // Resolve slow Daily out-of-order — must NOT overwrite Weekly tab.
+    await act(async () => {
+      slowDaily.resolve(Response.json({
+        ...board(90, 1),
+        period: 'daily',
+        entries: [{ rank: 1, userId: 'daily-user', displayName: 'Daily Leader', score: 90, xp: 90 }],
+      }));
+    });
+    expect(screen.queryByText('Daily Leader')).toBeNull();
+
+    // Retry Weekly succeeds and renders Weekly Leader.
+    failWeekly = false;
+    act(() => screen.getByRole('button', { name: 'Retry' }).click());
+    await screen.findByRole('row', { name: /Weekly Leader/ });
   });
 });
