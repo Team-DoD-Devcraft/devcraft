@@ -167,6 +167,10 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   const [xpHistory, setXpHistory] = useState<ArenaContextValue['xpHistory']>([]);
   const [badges, setBadges] = useState<ArenaContextValue['badges']>([]);
 
+  const [progressStatus, setProgressStatus] = useState<ArenaContextValue['progressStatus']>('loading');
+  const [badgeStatus, setBadgeStatus] = useState<ArenaContextValue['badgeStatus']>('loading');
+  const [rankStatus, setRankStatus] = useState<ArenaContextValue['rankStatus']>('loading');
+  const [nextPublication, setNextPublication] = useState<string | null>(null);
   const progressRequest = useRef(0);
   const catalogRequestRef = useRef(0);
   const catalogLoadingMoreRef = useRef(false);
@@ -390,43 +394,42 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     const requestToken = authTokenRef.current;
     if (!requestToken) return;
     const request = ++progressRequest.current;
-    try {
-      const [prog, hist, badgeRes, globalBoard] = await Promise.all([
-        api.getMyProgress(),
-        api.getMyXpHistory(25),
-        api.getMyBadges(),
-        api.getLeaderboard('global', 1).catch(() => null),
-      ]);
-      if (request !== progressRequest.current || getArenaAccessToken() !== requestToken) return;
-      setCompletedIds(prog.solvedSlugs);
-      setProgressState({
-        totalXp: prog.totalXp,
-        arenaXp: prog.arenaXp,
-        dailyXp: prog.dailyXp,
-        weeklyXp: prog.weeklyXp,
-        monthlyXp: prog.monthlyXp,
-        solved: prog.solved,
-        rank: globalBoard?.you?.rank ?? null,
-        activeBadgeCount: prog.activeBadgeCount,
-        streakMilestones: prog.streakMilestones,
-      });
-      setXpHistory(hist.items);
-      setBadges(badgeRes.badges);
-    } catch (err) {
-      if (request !== progressRequest.current || getArenaAccessToken() !== requestToken) return;
-      if (err instanceof ArenaApiError && err.code === 'unauthorized') {
-        setAuthError(toFriendlyError(err));
-      }
+    const [progress, history, catalog, board] = await Promise.allSettled([
+      api.getMyProgress(), api.getMyXpHistory(25), api.getMyBadges(), api.getLeaderboard('global', 1),
+    ]);
+    if (request !== progressRequest.current || getArenaAccessToken() !== requestToken) return;
+    setProgressStatus(progress.status === 'fulfilled' ? 'ready' : 'error');
+    setBadgeStatus(catalog.status === 'fulfilled' ? 'ready' : 'error');
+    if (progress.status === 'fulfilled') {
+      const { totalXp, arenaXp, dailyXp, weeklyXp, monthlyXp, solved, activeBadgeCount, streakMilestones, solvedSlugs } = progress.value;
+      setCompletedIds(solvedSlugs);
+      setProgressState(previous => ({ ...previous, totalXp, arenaXp, dailyXp, weeklyXp, monthlyXp, solved, activeBadgeCount, streakMilestones }));
     }
-  }, [api, authToken]);
+    if (history.status === 'fulfilled') setXpHistory(history.value.items);
+    if (catalog.status === 'fulfilled') setBadges(catalog.value.badges);
+    if (board.status === 'fulfilled') {
+      const snapshot = board.value;
+      setProgressState(previous => ({ ...previous, rank: snapshot.you?.rank ?? null }));
+      setRankStatus(snapshot.lastUpdatedAt ? 'ready' : 'pending');
+      setNextPublication(snapshot.nextUpdateAt ?? null);
+    } else {
+      setRankStatus('error');
+      setNextPublication(null);
+    }
+  }, [api]);
 
   // Initial authenticated hydration + active session recovery on mount/account change.
   // Same-user token refreshes keep ArenaSession mounted and must not re-hydrate or overwrite unsaved edits.
   useEffect(() => {
-    if (!authToken || hydratedRef.current) return;
+    if (!authToken) return;
+    if (hydratedRef.current) {
+      void refreshProgress();
+      return;
+    }
     hydratedRef.current = true;
 
     let cancelled = false;
+    let finished = false;
     setHydrating(true);
     async function hydrate() {
       try {
@@ -457,12 +460,14 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
           }
         }
       } finally {
+        finished = true;
         if (!cancelled) setHydrating(false);
       }
     }
     void hydrate();
     return () => {
       cancelled = true;
+      if (!finished) hydratedRef.current = false;
     };
   }, [api, authToken, refreshCatalog, refreshProgress, applySessionPayload]);
 
@@ -571,7 +576,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     return () => {
       conn.disconnect();
     };
-  }, [api, authSubject, activeSessionId, sessionIsLive, syncServerClock, applySessionPayload, refreshProgress]);
+  }, [api, authToken, authSubject, activeSessionId, sessionIsLive, syncServerClock, applySessionPayload, refreshProgress]);
 
   // Server-authoritative deadline expiry sync (verifies with backend instead of inventing local outcomes).
   const activeDeadline =
@@ -818,6 +823,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
 
   const value: ArenaContextValue = {
     hydrating,
+    progressStatus, badgeStatus, rankStatus, nextPublication,
     challenges,
     challengesLoading,
     challengesLoadingMore,
