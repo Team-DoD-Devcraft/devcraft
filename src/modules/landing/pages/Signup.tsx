@@ -13,6 +13,7 @@ import {
   UserIcon,
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
+import { MentorApplicationForm } from "../components/MentorApplicationForm";
 import { establish, safeRedirect } from "../../../utils/centralSession";
 
 export function Signup() {
@@ -20,6 +21,9 @@ export function Signup() {
   const [searchParams] = useSearchParams();
   const destination = safeRedirect(searchParams.get("redirect"));
   const redirectQuery = "?redirect=" + encodeURIComponent(destination);
+  const [accountType, setAccountType] = useState<"student" | "mentor">(
+    searchParams.get("type") === "mentor" ? "mentor" : "student"
+  );
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [contactNumber, setContactNumber] = useState("");
@@ -64,12 +68,24 @@ export function Signup() {
           <button
             type="button"
             aria-label="Student account"
-            aria-pressed={true}
-            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all border-brand bg-brand/5 ring-2 ring-brand/20`}
+            aria-pressed={accountType === "student"}
+            onClick={() => {
+              setAccountType("student");
+              setError("");
+            }}
+            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+              accountType === "student"
+                ? "border-brand bg-brand/5 ring-2 ring-brand/20"
+                : "border-line bg-white hover:bg-subtle"
+            }`}
           >
             <div className="flex w-full items-center justify-between">
-              <GraduationCapIcon className={`h-4 w-4 text-brand`} />
-              <span className={`h-2 w-2 rounded-full bg-brand`} />
+              <GraduationCapIcon
+                className={`h-4 w-4 ${accountType === "student" ? "text-brand" : "text-muted"}`}
+              />
+              <span
+                className={`h-2 w-2 rounded-full ${accountType === "student" ? "bg-brand" : "bg-line"}`}
+              />
             </div>
             <span className="mt-2 text-sm font-semibold text-ink">Student</span>
             <span className="mt-0.5 text-[11px] leading-snug text-muted">
@@ -79,24 +95,37 @@ export function Signup() {
 
           <button
             type="button"
-            disabled
-            title="Mentor verification required"
-            aria-pressed={false}
-            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all border-line bg-white hover:bg-subtle`}
+            aria-label="Mentor account"
+            aria-pressed={accountType === "mentor"}
+            onClick={() => {
+              setAccountType("mentor");
+              setError("");
+            }}
+            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+              accountType === "mentor"
+                ? "border-brand bg-brand/5 ring-2 ring-brand/20"
+                : "border-line bg-white hover:bg-subtle"
+            }`}
           >
             <div className="flex w-full items-center justify-between">
-              <BriefcaseIcon className={`h-4 w-4 text-muted`} />
-              <span className={`h-2 w-2 rounded-full bg-line`} />
+              <BriefcaseIcon
+                className={`h-4 w-4 ${accountType === "mentor" ? "text-brand" : "text-muted"}`}
+              />
+              <span
+                className={`h-2 w-2 rounded-full ${accountType === "mentor" ? "bg-brand" : "bg-line"}`}
+              />
             </div>
             <span className="mt-2 text-sm font-semibold text-ink">Mentor</span>
             <span className="mt-0.5 text-[11px] leading-snug text-muted">
-              Requires verified mentor approval
+              Submit CV for admin approval
             </span>
           </button>
         </div>
       </div>
 
-      {/* STUDENT SIGNUP FLOW */}
+      {accountType === "mentor" ? (
+        <MentorApplicationForm />
+      ) : (
       <>
         <div className="space-y-2.5">
           <button
@@ -323,6 +352,7 @@ export function Signup() {
           </button>
         </form>
       </>
+      )}
 
       <p className="mt-6 text-center text-xs text-muted">
         Already have an account?{" "}
