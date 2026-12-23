@@ -77,26 +77,71 @@ export const GuidedCatalogPage: React.FC = () => {
       if (!active) return;
 
       const progressMap = new Map(
-        progressRows.map((row) => [row.projectSlug, row.completedSteps?.length ?? 0])
+        progressRows.map((row) => [row.projectSlug, row])
       );
+
+      const isStepCompleted = (
+        projectId: string,
+        stepNum: number,
+        completedIds: Set<string>
+      ) => {
+        if (completedIds.has(`${projectId}-step-${stepNum}`)) return true;
+        for (const id of completedIds) {
+          if (id.startsWith(`step-${stepNum}-`)) return true;
+        }
+        return false;
+      };
 
       setProjects(
         catalog.map((proj) => {
-          let completedCount = progressMap.get(proj.id) ?? 0;
-          if (progressRows.length === 0) {
+          const row = progressMap.get(proj.id);
+          const completedIds = new Set<string>(row?.completedSteps ?? []);
+
+          if (!row) {
             try {
               const localRaw = localStorage.getItem(
                 `devcraft_workspace_${user.email.toLowerCase()}_${proj.id}_completed`
               );
               if (localRaw) {
                 const parsed = JSON.parse(localRaw) as Record<string, boolean>;
-                completedCount = Object.values(parsed).filter(Boolean).length;
+                Object.entries(parsed).forEach(([id, done]) => {
+                  if (done) completedIds.add(id);
+                });
               }
             } catch {
               // ignore storage errors
             }
           }
-          return { ...proj, completedSteps: completedCount };
+
+          const baseRoadmap =
+            proj.roadmap && proj.roadmap.length > 0
+              ? proj.roadmap
+              : Array.from({ length: proj.totalSteps }, (_, idx) => ({
+                  id: idx + 1,
+                  title: `Module Step ${idx + 1}`,
+                  description: `Implement and test step ${idx + 1} functional logic.`,
+                  status: 'locked' as const,
+                }));
+
+          let foundCurrent = false;
+          const syncedRoadmap = baseRoadmap.map((step) => {
+            if (isStepCompleted(proj.id, step.id, completedIds)) {
+              return { ...step, status: 'done' as const };
+            }
+            if (!foundCurrent) {
+              foundCurrent = true;
+              return { ...step, status: 'current' as const };
+            }
+            return { ...step, status: 'locked' as const };
+          });
+
+          const completedCount = syncedRoadmap.filter((s) => s.status === 'done').length;
+
+          return {
+            ...proj,
+            completedSteps: completedCount,
+            roadmap: syncedRoadmap,
+          };
         })
       );
     };

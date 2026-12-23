@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { toast } from 'sonner';
 import {
   EditorDiagnostic,
   GuidedProject,
@@ -196,13 +197,18 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
   ]);
 
   // 7. Modals, Locking & Personalized Anti-Boredom Engine
+  const hasConceptCheck = Boolean(
+    currentStep.conceptCheck?.question &&
+      Array.isArray(currentStep.conceptCheck?.options) &&
+      currentStep.conceptCheck.options.length > 0
+  );
   const isStepConceptCleared = Boolean(
     conceptChecksCleared[currentStep.id] ||
       conceptChecksCleared[`stepNumber:${currentStep.stepNumber}`]
   );
-  const isLocked = Boolean(currentStep.conceptCheck && !isStepConceptCleared);
+  const isLocked = Boolean(hasConceptCheck && !isStepConceptCleared);
   const [showConceptModal, setShowConceptModal] = useState<boolean>(() => {
-    return Boolean(currentStep.conceptCheck && !isStepConceptCleared);
+    return Boolean(hasConceptCheck && !isStepConceptCleared);
   });
   const [showMemeModal, setShowMemeModal] = useState<boolean>(false);
   const [activeMeme, setActiveMeme] = useState<MemeItem | null>(null);
@@ -220,14 +226,14 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     setValidationStatus('idle');
   }, [currentStep]);
 
-  // Open concept check modal only if the current step has one and hasn't been cleared yet
+  // Open concept check modal only if the current step has a populated question and hasn't been cleared yet
   useEffect(() => {
-    if (currentStep.conceptCheck && !isStepConceptCleared) {
+    if (hasConceptCheck && !isStepConceptCleared) {
       setShowConceptModal(true);
     } else {
       setShowConceptModal(false);
     }
-  }, [currentStep.id, currentStep.conceptCheck, isStepConceptCleared]);
+  }, [currentStep.id, hasConceptCheck, isStepConceptCleared]);
 
   // 15-minute continuous coding fatigue timer
   useEffect(() => {
@@ -263,13 +269,6 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     failedRuleIds,
     consecutiveFails,
   ]);
-
-  // Check if current step needs concept check on load or step change
-  useEffect(() => {
-    if (currentStep.conceptCheck && !conceptChecksCleared[currentStep.id]) {
-      setShowConceptModal(true);
-    }
-  }, [currentStep.id, currentStep.conceptCheck, conceptChecksCleared]);
 
   // Save to user-scoped localStorage + debounced backend autosave
   useEffect(() => {
@@ -323,48 +322,70 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
 
   // 8. Two-Stage Evaluation runner (AST + Sandbox via guidedApi with fallback)
   const runValidation = useCallback(async () => {
-    if (!activeFile) return;
+    if (!activeFile) {
+      toast.error('No active file open to validate.');
+      return;
+    }
+
     setValidationStatus('running');
     setExecutionLogs((prev) => [
       ...prev,
       `[${new Date().toLocaleTimeString()}] Executing AST parser & sandbox runner on ${activeFile.name}...`,
     ]);
 
-    const result = await validateStepCode(project.id, currentStep, activeFile.name, currentCode);
+    try {
+      const result = await validateStepCode(project.id, currentStep, activeFile.name, currentCode);
 
-    setTestResults(result.testResults);
-    setDiagnostics(result.diagnostics);
-    setFailedRuleIds(result.failedRuleIds);
-    if (result.previewPayload !== undefined) {
-      setPreviewPayload(result.previewPayload);
-    }
-    setExecutionLogs((prev) => [...prev, ...result.logs]);
-
-    if (result.passed) {
-      setValidationStatus('success');
-      setConsecutiveFails(0);
-      setCompletedSteps((prev) => ({ ...prev, [currentStep.id]: true }));
-      setShowCompletionModal(true);
-    } else {
-      setValidationStatus('failed');
-      const nextFails = consecutiveFails + 1;
-      setConsecutiveFails(nextFails);
-
-      if (nextFails >= 3 && Date.now() >= snoozedUntil) {
-        const elapsedMinutes = Math.floor((Date.now() - sessionStartRef.current) / 60000);
-        const meme = await fetchContextualMeme({
-          projectId: project.id,
-          stepId: currentStep.id,
-          technologies: project.technologies,
-          failedRuleIds: result.failedRuleIds,
-          triggerReason: 'consecutive_failures',
-          consecutiveFails: nextFails,
-          sessionMinutes: elapsedMinutes,
-        });
-        setLastMemeTrigger('consecutive_failures');
-        setActiveMeme(meme);
-        setShowMemeModal(true);
+      setTestResults(result.testResults || []);
+      setDiagnostics(result.diagnostics || []);
+      setFailedRuleIds(result.failedRuleIds || []);
+      if (result.previewPayload !== undefined) {
+        setPreviewPayload(result.previewPayload);
       }
+      setExecutionLogs((prev) => [...prev, ...(result.logs || [])]);
+
+      if (result.passed) {
+        setValidationStatus('success');
+        setConsecutiveFails(0);
+        setCompletedSteps((prev) => ({ ...prev, [currentStep.id]: true }));
+        setShowCompletionModal(true);
+        toast.success(`All checks passed! +${result.xpAwarded ?? currentStep.xpReward} XP`);
+      } else {
+        setValidationStatus('failed');
+        const nextFails = consecutiveFails + 1;
+        setConsecutiveFails(nextFails);
+
+        const failedCount = (result.testResults || []).filter((t) => !t.passed).length;
+        const totalCount = (result.testResults || []).length;
+        const passedCount = totalCount - failedCount;
+        const firstMsg = result.diagnostics?.[0]?.message;
+        toast.error(
+          firstMsg
+            ? `Validation failed (${passedCount}/${totalCount} tests passed): ${firstMsg}`
+            : `Validation failed (${passedCount}/${totalCount} tests passed).`
+        );
+
+        if (nextFails >= 3 && Date.now() >= snoozedUntil) {
+          const elapsedMinutes = Math.floor((Date.now() - sessionStartRef.current) / 60000);
+          const meme = await fetchContextualMeme({
+            projectId: project.id,
+            stepId: currentStep.id,
+            technologies: project.technologies,
+            failedRuleIds: result.failedRuleIds || [],
+            triggerReason: 'consecutive_failures',
+            consecutiveFails: nextFails,
+            sessionMinutes: elapsedMinutes,
+          });
+          setLastMemeTrigger('consecutive_failures');
+          setActiveMeme(meme);
+          setShowMemeModal(true);
+        }
+      }
+    } catch (err) {
+      setValidationStatus('failed');
+      const message = err instanceof Error ? err.message : 'Unexpected validation error';
+      setExecutionLogs((prev) => [...prev, `✗ Validation error: ${message}`]);
+      toast.error(`Validation error: ${message}`);
     }
   }, [
     activeFile,
@@ -473,6 +494,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     clearLogs,
     runValidation,
     isLocked,
+    isStepConceptCleared,
     conceptChecksCleared,
     showConceptModal,
     setShowConceptModal,
