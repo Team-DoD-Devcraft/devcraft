@@ -7,6 +7,7 @@ import {
   AdminMentorApprovals,
   MentorRegister,
   MentorProfileSetup,
+  AuthCallback,
 } from './modules/landing';
 import React, { Suspense, lazy } from 'react';
 import { MentorshipRoutes } from './modules/mentorship/MentorshipRoutes';
@@ -57,6 +58,7 @@ export function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/admin/mentors" element={<AdminMentorApprovals />} />
           <Route path="/mentor/register" element={<MentorRegister />} />
           <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
