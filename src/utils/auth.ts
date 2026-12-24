@@ -1,5 +1,7 @@
 import { clearAccessToken, getAccessTokenClaims, getAccessTokenSubject } from "./accessToken";
 
+export type UserRole = "student" | "mentor" | "admin";
+
 export interface DevCraftUser {
   subject?: string;
   firstName: string;
@@ -7,6 +9,9 @@ export interface DevCraftUser {
   initials: string;
   email: string;
   username: string;
+  role?: UserRole;
+  title?: string;
+  skills?: string[];
 }
 
 export const DEFAULT_USER: DevCraftUser = {

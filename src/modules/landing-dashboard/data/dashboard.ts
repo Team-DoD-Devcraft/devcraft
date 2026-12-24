@@ -9,7 +9,6 @@ import {
   TrophyIcon,
   SettingsIcon,
   CircleHelpIcon,
-  StarIcon,
   BookOpenIcon,
   BoxIcon,
   FileCode2Icon,
@@ -52,7 +51,6 @@ export const weekStreak = [
 const;
 
 export const stats = [
-{ label: "Total XP", value: 1250, icon: StarIcon },
 { label: "Lessons completed", value: 12, icon: BookOpenIcon },
 { label: "Projects completed", value: 2, icon: BoxIcon }];
 

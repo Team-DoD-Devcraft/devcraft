@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
+import { getStoredUser } from '../../../utils/auth';
 
-const tabs = [
+const studentTabs = [
   { label: 'Overview', to: '/mentorship', end: true },
   { label: 'AI Mentor', to: '/mentorship/ai-mentor', end: false },
   { label: 'Find Mentors', to: '/mentorship/mentors', end: false },
@@ -9,7 +11,28 @@ const tabs = [
   { label: 'My Rewards', to: '/mentorship/rewards', end: false },
 ];
 
+const mentorTabs = [
+  { label: 'Overview', to: '/mentorship', end: true },
+  { label: 'My Sessions', to: '/mentorship/sessions', end: false },
+  { label: 'Availability', to: '/mentorship/availability', end: false },
+  { label: 'Pricing', to: '/mentorship/pricing', end: false },
+];
+
 export function MentorshipTabs() {
+  const [isMentor, setIsMentor] = useState(() => getStoredUser()?.role === 'mentor');
+
+  useEffect(() => {
+    const syncRole = () => setIsMentor(getStoredUser()?.role === 'mentor');
+    window.addEventListener('devcraft_user_changed', syncRole);
+    window.addEventListener('storage', syncRole);
+    return () => {
+      window.removeEventListener('devcraft_user_changed', syncRole);
+      window.removeEventListener('storage', syncRole);
+    };
+  }, []);
+
+  const tabs = isMentor ? mentorTabs : studentTabs;
+
   return (
     <nav
       aria-label="Mentorship navigation"

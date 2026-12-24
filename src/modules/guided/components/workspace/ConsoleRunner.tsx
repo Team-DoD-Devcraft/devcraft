@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Terminal, CheckCircle2, XCircle, ArrowRight, Trash2, Clock } from 'lucide-react';
 import { TestAssertion } from '../../types/guided.types';
+import { RichText } from '../../../../components/ui/RichText';
 
 interface ConsoleRunnerProps {
   testResults: TestAssertion[];
@@ -110,7 +111,7 @@ export const ConsoleRunner: React.FC<ConsoleRunnerProps> = ({
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold text-ink-900">{test.name}</p>
                     <p className="text-[11px] text-ink-500 mt-0.5">
-                      {test.description}
+                      <RichText text={test.description} />
                     </p>
                   </div>
                 </div>

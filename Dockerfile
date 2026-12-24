@@ -9,6 +9,10 @@ RUN npm ci
 # Copy full frontend source code
 COPY . .
 
+# Pass Railway build-time environment variable to Vite
+ARG VITE_API_URL
+ENV VITE_API_URL=$VITE_API_URL
+
 # Build production bundle to /app/dist
 RUN npm run build
 

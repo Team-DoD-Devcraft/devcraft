@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  getMentors,
+  cancelSession,
   getSessions,
-  type Mentor,
   type Session,
   type SessionStatus,
 } from '../services/mentorshipApi';
@@ -24,20 +23,36 @@ const statusStyles: Record<SessionStatus, string> = {
 export function MySessions() {
   const [filter, setFilter] = useState<'All' | SessionStatus>('All');
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [mentors, setMentors] = useState<Mentor[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+
+  async function handleCancelSession(sessionId: string) {
+    setCancellingId(sessionId);
+    setError('');
+    try {
+      const data = await cancelSession(sessionId);
+      setSessions((prev) =>
+        prev
+          .map((item) => (item.id === sessionId ? data.session : item))
+          .filter((item) => filter === 'All' || item.status === filter),
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to cancel session.');
+    } finally {
+      setCancellingId(null);
+    }
+  }
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError('');
 
-    Promise.all([getSessions(filter), getMentors()])
-      .then(([sessionData, mentorData]) => {
+    getSessions(filter)
+      .then((sessionData) => {
         if (!active) return;
         setSessions(sessionData.sessions);
-        setMentors(mentorData.mentors);
       })
       .catch((err: Error) => {
         if (active) setError(err.message);
@@ -112,8 +127,6 @@ export function MySessions() {
       {!loading && sessions.length > 0 ? (
         <div className="grid gap-4 md:grid-cols-2">
           {sessions.map((session) => {
-            const mentor = mentors.find((item) => item.id === session.mentorId);
-
             return (
               <article
                 key={session.id}
@@ -126,12 +139,12 @@ export function MySessions() {
                     </h2>
 
                     <p className="mt-2 text-sm text-muted">
-                      With {mentor?.name ?? 'Unavailable mentor'}
+                      With {session.mentorName ?? 'Unavailable mentor'}
                     </p>
 
-                    {mentor && (
+                    {session.mentorRole && (
                       <p className="mt-1 text-xs text-muted">
-                        {mentor.role}
+                        {session.mentorRole}
                       </p>
                     )}
                   </div>
@@ -178,9 +191,22 @@ export function MySessions() {
                   </div>
                 </dl>
 
-                {mentor && session.status === 'Completed' && (
+                {session.status === 'Upcoming' && (
+                  <div className="mt-5 flex items-center justify-end">
+                    <button
+                      type="button"
+                      disabled={cancellingId === session.id}
+                      onClick={() => handleCancelSession(session.id)}
+                      className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                    >
+                      {cancellingId === session.id ? 'Cancelling...' : 'Cancel session'}
+                    </button>
+                  </div>
+                )}
+
+                {session.status === 'Completed' && (
                   <Link
-                    to={`/mentorship/mentors/${mentor.id}/book`}
+                    to={`/mentorship/mentors/${session.mentorId}/book`}
                     className="mt-5 inline-block text-sm font-semibold text-primary hover:underline"
                   >
                     Book another session

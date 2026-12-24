@@ -46,7 +46,7 @@ export const WorkspacePage: React.FC = () => {
     clearLogs,
     runValidation,
     isLocked,
-    conceptChecksCleared,
+    isStepConceptCleared,
     showConceptModal,
     setShowConceptModal,
     verifyCurrentConceptCheck,
@@ -58,15 +58,36 @@ export const WorkspacePage: React.FC = () => {
     handleNextMeme,
     showCompletionModal,
     setShowCompletionModal,
+    completedSteps,
     goToNextStep,
   } = useWorkspaceState(currentProjectId);
+
+  const syncedCompletedCount = useMemo(() => {
+    return project.steps.filter(
+      (s) =>
+        Boolean(completedSteps[s.id]) ||
+        Object.entries(completedSteps).some(
+          ([k, done]) => done && k.startsWith(`step-${s.stepNumber}-`)
+        )
+    ).length;
+  }, [project.steps, completedSteps]);
+
+  const bannerProject: GuidedProjectItem = useMemo(
+    () => ({
+      ...catalogProject,
+      title: project.title,
+      totalSteps: project.steps.length,
+      completedSteps: syncedCompletedCount,
+    }),
+    [catalogProject, project.title, project.steps.length, syncedCompletedCount]
+  );
 
   const allPassed = testResults.every((t) => t.passed) && validationStatus === 'success';
 
   return (
     <div className="mx-auto w-full max-w-[1560px] px-4 py-6 sm:px-6 lg:px-8 space-y-5">
       {/* 1. Top Banner */}
-      <WorkspaceBanner project={catalogProject} xp={currentStep.xpReward} />
+      <WorkspaceBanner project={bannerProject} xp={currentStep.xpReward} />
 
       {/* 2. Breadcrumbs & Next Step Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-1">
@@ -119,7 +140,7 @@ export const WorkspacePage: React.FC = () => {
             currentStep={currentStep}
             totalSteps={project.steps.length}
             onOpenTheory={() => setShowConceptModal(true)}
-            theoryDone={Boolean(conceptChecksCleared[currentStep.id])}
+            theoryDone={isStepConceptCleared}
             onApplySolution={loadSolution}
           />
         </div>
@@ -163,7 +184,9 @@ export const WorkspacePage: React.FC = () => {
       </div>
 
       {/* 4. Modals */}
-      {currentStep.conceptCheck && (
+      {currentStep.conceptCheck &&
+        currentStep.conceptCheck.question &&
+        currentStep.conceptCheck.options?.length > 0 && (
         <ConceptCheckModal
           isOpen={showConceptModal}
           conceptCheck={currentStep.conceptCheck}

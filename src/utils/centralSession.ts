@@ -1,4 +1,4 @@
-﻿import { clearStoredUser, saveStoredUser } from "./auth";
+import { clearStoredUser, saveStoredUser } from "./auth";
 import { getAccessToken, setAccessToken } from "./accessToken";
 
 let verifiedToken: string | null = null;
@@ -55,6 +55,9 @@ export function establish(
       subject: user.subject,
       fullName: user.fullName,
       email: user.email,
+      role: user.role,
+      title: user.title,
+      skills: user.skills,
       firstName: parts[0],
       username: user.email.split("@")[0],
       initials: parts

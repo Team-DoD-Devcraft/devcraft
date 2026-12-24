@@ -1,0 +1,19 @@
+name: Bug Report
+description: Report a reproducible defect in the DevCraft frontend
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Branch, route, and browser steps.
+    validations:
+      required: true

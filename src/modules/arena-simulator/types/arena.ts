@@ -6,10 +6,16 @@ export interface ChallengeFile {
   content: string;
 }
 
+export interface ChallengeFilters {
+  difficulty?: Difficulty;
+  tech?: string;
+}
+
 export interface Challenge {
   id: string;
   title: string;
   tech: Tech;
+  technology?: string;
   difficulty: Difficulty;
   xp: number;
   minutes: number;
@@ -111,13 +117,14 @@ export interface Learner {
   name: string;
   level: number;
   xp: number;
+  badges?: number;
 }
 
 export interface LeaderboardPeriod {
-  id: 'global' | 'daily' | 'weekly' | 'monthly';
+  id: 'global' | 'daily' | 'weekly' | 'monthly' | 'badges';
   label: string;
   learners: Learner[];
-  you: { rank: number; xp: number } | null;
+  you: { rank: number; xp: number; score?: number } | null;
   totalEligible: number;
   stale: boolean;
   asOf?: string;
@@ -245,6 +252,7 @@ export interface LeaderboardResponseDTO {
     displayName: string;
     score: number;
     xp: number;
+    badges?: number;
   }>;
   you: { rank: number; score: number; xp: number } | null;
   totalEligible: number;
