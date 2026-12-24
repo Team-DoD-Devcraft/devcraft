@@ -1,7 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowDownWideNarrowIcon,
   ArrowUpRightIcon,
   BookmarkIcon,
   BookOpenIcon,
@@ -18,9 +17,11 @@ import {
   BlogCategory,
   blogCategories,
 } from '../data/blogs';
-import { listBlogArticles, listSavedBlogIds, setBlogSaved } from '../services/blogService';
+import { listPublishedBlogArticles, listSavedBlogIds, setBlogSaved } from '../services/blogService';
+import { BlogPagination } from '../services/blogApi';
 
 function formatReads(reads: number) {
+  if (reads === 0) return 'Not tracked';
   return reads >= 1000 ? `${(reads / 1000).toFixed(1)}K` : String(reads);
 }
 
@@ -68,33 +69,55 @@ function AuthorLine({ article }: { article: BlogArticle }) {
 }
 
 export function BlogExplorePage() {
-  const [articles] = useState<BlogArticle[]>(listBlogArticles);
+  const pageSize = 9;
+  const [articles, setArticles] = useState<BlogArticle[]>([]);
+  const [pagination, setPagination] = useState<BlogPagination | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [page, setPage] = useState(1);
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<'newest' | 'oldest'>('newest');
   const [category, setCategory] = useState<'All Articles' | BlogCategory>('All Articles');
-  const [sortBy, setSortBy] = useState<'Latest' | 'Most read' | 'Quick reads'>('Latest');
   const [savedIds, setSavedIds] = useState<string[]>(listSavedBlogIds);
 
-  const featuredArticle = articles.find((article) => article.featured) ?? articles[0];
-  const showFeatured = category === 'All Articles' && !query;
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    setArticles([]);
+    setPagination(null);
 
-  const visibleArticles = useMemo(() => {
-    const search = query.trim().toLowerCase();
-    const matchingArticles = articles.filter((article) => {
-      if (article.featured && showFeatured) return false;
-      const matchesCategory = category === 'All Articles' || article.category === category;
-      const searchable = `${article.title} ${article.summary} ${article.author} ${article.category}`.toLowerCase();
-      return matchesCategory && (!search || searchable.includes(search));
-    });
+    void listPublishedBlogArticles({
+      page,
+      limit: pageSize,
+      ...(query.trim() ? { q: query.trim() } : {}),
+      ...(category !== 'All Articles' ? { tag: category } : {}),
+      sort,
+    }, controller.signal)
+      .then((result) => {
+        setArticles(result.articles);
+        setPagination(result.pagination);
+      })
+      .catch((requestError: unknown) => {
+        if (requestError instanceof Error && requestError.name === 'AbortError') return;
+        setError(requestError instanceof Error ? requestError.message : 'Could not load blogs.');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
 
-    if (sortBy === 'Most read') return matchingArticles.sort((a, b) => b.reads - a.reads);
-    if (sortBy === 'Quick reads') return matchingArticles.sort((a, b) => a.readMinutes - b.readMinutes);
-    return matchingArticles;
-  }, [articles, category, query, showFeatured, sortBy]);
+    return () => controller.abort();
+  }, [page, pageSize, query, category, sort, retry]);
+
+  const showFeatured = category === 'All Articles' && !query.trim();
+  const featuredArticle = showFeatured ? articles[0] : undefined;
+  const visibleArticles = featuredArticle ? articles.slice(1) : articles;
 
   const toggleSaved = (id: string) => {
     const nextSaved = setBlogSaved(id, !savedIds.includes(id));
     setSavedIds(nextSaved);
-    toast.success(nextSaved.includes(id) ? 'Article saved' : 'Article removed from saved');
+    toast.success(nextSaved.includes(id) ? 'Article saved in this browser' : 'Article removed from this browser');
   };
 
   const notifyComingSoon = (name: string) => toast(`${name} is the next blog page we’ll build.`);
@@ -146,7 +169,8 @@ export function BlogExplorePage() {
           <input
             type="search"
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            maxLength={100}
+            onChange={(event) => { setQuery(event.target.value); setPage(1); }}
             placeholder="Search articles, topics, or authors..."
             className="h-12 w-full rounded-xl border border-line bg-white pl-11 pr-4 text-sm text-ink-900 shadow-sm outline-none transition placeholder:text-ink-400 focus:border-brand focus:ring-2 focus:ring-brand/15"
           />
@@ -156,7 +180,7 @@ export function BlogExplorePage() {
             <button
               key={item}
               type="button"
-              onClick={() => setCategory(item)}
+              onClick={() => { setCategory(item); setPage(1); }}
               aria-pressed={category === item}
               className={`whitespace-nowrap rounded-full border px-4 py-2 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
                 category === item
@@ -175,7 +199,7 @@ export function BlogExplorePage() {
           <ArticleArtwork article={featuredArticle} featured />
           <div className="flex flex-col justify-center p-6 sm:p-8 lg:p-10">
             <div className="mb-4 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-brand">
-              <SparklesIcon className="h-4 w-4" /> Featured article
+              <SparklesIcon className="h-4 w-4" /> Latest article
             </div>
             <h2 className="text-2xl font-bold leading-tight tracking-tight text-ink-900 sm:text-3xl">{featuredArticle.title}</h2>
             <p className="mt-3 text-sm leading-6 text-muted sm:text-base">{featuredArticle.summary}</p>
@@ -183,7 +207,7 @@ export function BlogExplorePage() {
               <AuthorLine article={featuredArticle} />
               <div className="flex items-center gap-2">
                 <span className="mr-1 inline-flex items-center gap-1.5 text-xs text-muted">
-                  <Clock3Icon className="h-3.5 w-3.5" /> {featuredArticle.readMinutes} min read
+                  {featuredArticle.readMinutes > 0 && <><Clock3Icon className="h-3.5 w-3.5" /> {featuredArticle.readMinutes} min read</>}
                 </span>
                 {renderSaveButton(featuredArticle, true)}
                 <Link
@@ -202,24 +226,26 @@ export function BlogExplorePage() {
         <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h2 id="latest-articles-heading" className="text-xl font-bold tracking-tight text-ink-900">Latest Articles</h2>
-            <p className="mt-1 text-sm text-muted">Find your next idea to learn or build.</p>
+            <p className="mt-1 text-sm text-muted">{pagination ? `${pagination.total} ${pagination.total === 1 ? 'article' : 'articles'} · ${sort === 'newest' ? 'Newest first' : 'Oldest first'}` : 'Find your next idea to learn or build.'}</p>
           </div>
-          <label className="flex h-10 items-center gap-2 self-start rounded-xl border border-line bg-white px-3 text-sm text-muted sm:self-auto">
-            <ArrowDownWideNarrowIcon className="h-4 w-4" />
-            <span className="sr-only">Sort articles</span>
-            <select
-              value={sortBy}
-              onChange={(event) => setSortBy(event.target.value as typeof sortBy)}
-              className="max-w-[150px] bg-transparent font-medium text-ink-700 outline-none"
-            >
-              <option>Latest</option>
-              <option>Most read</option>
-              <option>Quick reads</option>
+          <label className="flex items-center gap-2 text-sm text-muted">Sort
+            <select aria-label="Sort blog articles" value={sort} onChange={(event) => { setSort(event.target.value as 'newest' | 'oldest'); setPage(1); }} className="h-10 rounded-xl border border-line bg-white px-3 text-sm font-semibold text-ink-700 outline-none focus:border-brand focus:ring-2 focus:ring-brand/15">
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
             </select>
           </label>
         </div>
 
-        {visibleArticles.length ? (
+        {loading ? (
+          <div role="status" className="rounded-2xl border border-line bg-white px-6 py-14 text-center text-sm text-muted">Loading published blogs…</div>
+        ) : error ? (
+          <div role="alert" className="rounded-2xl border border-danger/20 bg-white px-6 py-14 text-center">
+            <h3 className="text-base font-bold text-ink-900">Blogs could not be loaded</h3>
+            <p className="mt-2 text-sm text-muted">{error}</p>
+            <button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-4 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-hover">Try again</button>
+          </div>
+        ) : articles.length ? (
+          visibleArticles.length ? (
           <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
             {visibleArticles.map((article) => (
               <article key={article.id} className="group overflow-hidden rounded-2xl border border-line bg-white shadow-sm transition duration-200 hover:-translate-y-1 hover:shadow-lg hover:shadow-ink-900/5">
@@ -227,14 +253,14 @@ export function BlogExplorePage() {
                 <div className="p-5">
                   <div className="flex items-center justify-between gap-2 text-xs text-muted">
                     <span>{article.category}</span>
-                    <span className="inline-flex items-center gap-1"><EyeIcon className="h-3.5 w-3.5" /> {formatReads(article.reads)} reads</span>
+                      <span className="inline-flex items-center gap-1"><EyeIcon className="h-3.5 w-3.5" /> {article.reads ? `${formatReads(article.reads)} reads` : 'Reads not tracked'}</span>
                   </div>
                   <h3 className="mt-3 min-h-[3.5rem] text-lg font-bold leading-6 text-ink-900 transition-colors group-hover:text-brand"><Link to={`/blogs/${article.slug}`} className="focus:outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-brand">{article.title}</Link></h3>
                   <p className="mt-2 min-h-[3rem] text-sm leading-6 text-muted">{article.summary}</p>
                   <div className="mt-5 flex items-center justify-between gap-3 border-t border-line pt-4">
                     <AuthorLine article={article} />
                     <div className="flex shrink-0 items-center gap-2">
-                      <span className="hidden items-center gap-1 text-xs text-muted sm:inline-flex"><Clock3Icon className="h-3.5 w-3.5" /> {article.readMinutes} min</span>
+                      {article.readMinutes > 0 && <span className="hidden items-center gap-1 text-xs text-muted sm:inline-flex"><Clock3Icon className="h-3.5 w-3.5" /> {article.readMinutes} min</span>}
                       {renderSaveButton(article)}
                     </div>
                   </div>
@@ -242,6 +268,7 @@ export function BlogExplorePage() {
               </article>
             ))}
           </div>
+          ) : null
         ) : (
           <div className="rounded-2xl border border-dashed border-line bg-white px-6 py-14 text-center">
             <SearchIcon className="mx-auto h-8 w-8 text-ink-300" />
@@ -249,12 +276,19 @@ export function BlogExplorePage() {
             <p className="mt-1 text-sm text-muted">Try another search or choose a different topic.</p>
             <button
               type="button"
-              onClick={() => { setQuery(''); setCategory('All Articles'); }}
+              onClick={() => { setQuery(''); setCategory('All Articles'); setPage(1); }}
               className="mt-4 text-sm font-semibold text-brand hover:text-brand-hover"
             >
               Clear filters
             </button>
           </div>
+        )}
+        {!loading && !error && pagination && pagination.pages > 1 && (
+          <nav aria-label="Blog result pages" className="mt-6 flex items-center justify-center gap-3">
+            <button type="button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)} className="rounded-xl border border-line bg-white px-4 py-2 text-sm font-semibold text-ink-700 disabled:cursor-not-allowed disabled:opacity-50">Previous</button>
+            <span className="text-sm text-muted">Page {pagination.page} of {pagination.pages}</span>
+            <button type="button" disabled={page >= pagination.pages} onClick={() => setPage((value) => value + 1)} className="rounded-xl border border-line bg-white px-4 py-2 text-sm font-semibold text-ink-700 disabled:cursor-not-allowed disabled:opacity-50">Next</button>
+          </nav>
         )}
       </section>
     </div>

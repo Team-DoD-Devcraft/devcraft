@@ -12,7 +12,8 @@ export interface BlogArticle {
   slug: string;
   title: string;
   summary: string;
-  category: BlogCategory;
+  category: string;
+  tags?: string[];
   author: string;
   initials: string;
   publishedAt: string;
@@ -22,6 +23,7 @@ export interface BlogArticle {
   featured?: boolean;
   accent: string;
   content?: string;
+  coverImage?: string;
   ownerUsername?: string;
   status?: 'published' | 'draft';
 }
