@@ -29,8 +29,8 @@ import { LaunchpadDashboard } from './pages/LaunchpadDashboard';
 import { GuidedCatalogPage, WorkspacePage } from './modules/guided';
 import { GuidedErrorBoundary } from './modules/guided/components/GuidedErrorBoundary';
 
-// Module 01: Theory Dojo (lazy-loaded + ErrorBoundary isolated inside TheoryDojoRoutes)
-const TheoryDojoRoutes = lazy(() => import('./modules/theory-dojo/TheoryDojoRoutes'));
+// Module 01: Theory Dojo (eagerly loaded for instant navigation like Mentorship & Guided)
+import TheoryDojoRoutes from './modules/theory-dojo/TheoryDojoRoutes';
 
 const ArenaRoutes = lazy(() => import('./modules/arena-simulator/ArenaRoutes'));
 
@@ -101,14 +101,7 @@ export function App() {
             <Route path="/guided-workspace" element={<Navigate to="/guided" replace />} />
 
             {/* Module 01: Theory Dojo */}
-            <Route
-              path="/theory-dojo/*"
-              element={
-                <Suspense fallback={<div className="p-8 text-sm text-muted">Loading Theory Dojo...</div>}>
-                  <TheoryDojoRoutes />
-                </Suspense>
-              }
-            />
+            <Route path="/theory-dojo/*" element={<TheoryDojoRoutes />} />
 
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
             <Route path="/blogs/*" element={<ComingSoon />} />

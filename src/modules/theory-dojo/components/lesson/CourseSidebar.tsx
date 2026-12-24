@@ -4,26 +4,33 @@ import { motion } from 'framer-motion';
 import { CircleCheckIcon, ExternalLinkIcon, FileCodeIcon, FileTextIcon } from 'lucide-react';
 import { Panel } from '../../../../components/ui/Panel';
 import { ProgressBar } from '../../../../components/ui/ProgressBar';
+import { prefetchLessonDetail } from '../../services/theoryDojoApi';
 import type { CourseLesson, LessonResource } from '../../types/learning';
 
 const DEFAULT_LEVELS = ['Beginner', 'Intermediate', 'Advanced'] as const;
 
 interface CourseSidebarProps {
+  courseId?: string;
   courseTitle?: string;
+  courses?: Array<{ courseId: string; title: string }>;
   lessons?: CourseLesson[];
   resources?: LessonResource[];
   levels?: readonly string[];
   selectedLevel?: string;
+  onCourseChange?: (courseId: string) => void;
   onLevelChange?: (level: string) => void;
   onResourceClick?: (resource: LessonResource) => void;
 }
 
 export function CourseSidebar({
+  courseId,
   courseTitle = 'Course',
+  courses = [],
   lessons = [],
   resources = [],
   levels = DEFAULT_LEVELS,
   selectedLevel,
+  onCourseChange,
   onLevelChange,
   onResourceClick,
 }: CourseSidebarProps) {
@@ -71,7 +78,22 @@ export function CourseSidebar({
       <div className="my-5 h-px bg-line" />
 
       <p className="text-xs font-medium text-muted">Course</p>
-      <p className="mt-0.5 font-semibold">{courseTitle}</p>
+      {courses.length > 1 && onCourseChange ? (
+        <select
+          aria-label="Choose course"
+          value={courseId ?? courses[0]?.courseId ?? ''}
+          onChange={(e) => onCourseChange(e.target.value)}
+          className="mt-1.5 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm font-semibold text-ink outline-none transition-colors focus:border-primary"
+        >
+          {courses.map((c) => (
+            <option key={c.courseId} value={c.courseId}>
+              {c.title}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <p className="mt-0.5 font-semibold">{courseTitle}</p>
+      )}
       <div className="mb-2 mt-4 flex justify-between text-sm text-muted">
         <span>
           {completed} of {lessons.length} lessons completed
@@ -91,7 +113,9 @@ export function CourseSidebar({
             return (
               <li key={lesson.id} aria-current={current ? 'step' : undefined}>
                 <Link
-                  to={`/theory-dojo?lesson=${lesson.id}`}
+                  to={`/theory-dojo?${courseId ? `course=${encodeURIComponent(courseId)}&` : ''}lesson=${lesson.id}`}
+                  onMouseEnter={() => prefetchLessonDetail(lesson.id)}
+                  onFocus={() => prefetchLessonDetail(lesson.id)}
                   className={`relative flex items-center gap-3 rounded-xl px-2.5 py-2 transition-colors duration-150 hover:bg-subtle/60 ${
                     current ? 'bg-primary-50' : ''
                   }`}
@@ -101,9 +125,14 @@ export function CourseSidebar({
                       current ? 'bg-primary text-white' : 'bg-white text-muted ring-1 ring-line'
                     }`}
                   >
-                    {lesson.id}
+                    {lesson.order ?? lesson.id}
                   </span>
                   <span className="min-w-0 flex-1">
+                    {lesson.moduleTitle && (
+                      <span className="block truncate text-[10px] font-medium uppercase tracking-wide text-muted">
+                        {lesson.moduleTitle}
+                      </span>
+                    )}
                     <span
                       className={`block truncate text-sm ${
                         current ? 'font-semibold text-primary' : done ? 'text-ink' : 'text-muted'

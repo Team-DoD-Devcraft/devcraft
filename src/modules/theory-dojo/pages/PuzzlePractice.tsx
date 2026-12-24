@@ -1,5 +1,5 @@
-import React from 'react';
-import { useLocation } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { LightbulbIcon, UserRoundIcon } from 'lucide-react';
 import { Breadcrumbs } from '../../../components/ui/Breadcrumbs';
 import { Panel } from '../../../components/ui/Panel';
@@ -9,32 +9,69 @@ import { StreakFlame } from '../../../components/ui/StreakFlame';
 import { Reveal } from '../../../components/ui/Reveal';
 import { ScoreSegments } from '../components/result/ScoreSegments';
 import { AnswerReviewItem } from '../components/result/AnswerReviewItem';
-import type { CourseInfo, PuzzleSubmitResult } from '../types/learning';
+import { fetchAttemptReview } from '../services/theoryDojoApi';
+import type { AttemptReviewData, CourseInfo, PuzzleSubmitResult } from '../types/learning';
 
 export function PuzzlePractice() {
+  const [params] = useSearchParams();
   const state = useLocation().state as {
     result?: PuzzleSubmitResult;
     lessonId?: number;
     course?: Partial<CourseInfo>;
   } | null;
 
+  const queryCourse = params.get('course')?.trim() || '';
+  const queryLesson = params.get('lesson');
+  const queryAttemptId = params.get('attemptId')?.trim() || '';
+
+  const [fetchedReview, setFetchedReview] = useState<AttemptReviewData | null>(null);
+
   const result = state?.result;
   const course = state?.course;
-  const lessonId = state?.lessonId ?? course?.lessonIndex ?? 1;
 
-  const reviewItems = result?.results ?? [];
+  useEffect(() => {
+    if (result || !queryAttemptId) return;
+    let cancelled = false;
+    fetchAttemptReview(queryAttemptId)
+      .then((data) => {
+        if (!cancelled) setFetchedReview(data);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [result, queryAttemptId]);
+
+  const courseId = course?.id || queryCourse || fetchedReview?.courseId || '';
+  const lessonId =
+    state?.lessonId ??
+    ((queryLesson ? parseInt(queryLesson, 10) : NaN) ||
+      fetchedReview?.lessonId ||
+      course?.lessonIndex ||
+      1);
+  const courseTitle = course?.title ?? fetchedReview?.courseTitle ?? 'Theory Dojo';
+  const lessonTitle = course?.lessonTitle ?? fetchedReview?.lessonTitle;
+  const courseQuery = courseId ? `course=${encodeURIComponent(courseId)}&` : '';
+
+  const reviewItems = result?.results ?? fetchedReview?.results ?? [];
   const results = reviewItems.map((r) => r.isCorrect);
-  const score = result?.score ?? 0;
-  const total = result?.total ?? reviewItems.length;
-  const missedTopics = result?.missedTopics ?? [];
+  const score = result?.score ?? fetchedReview?.score ?? 0;
+  const total = result?.total ?? fetchedReview?.total ?? reviewItems.length;
+  const missedTopics = result?.missedTopics ?? fetchedReview?.missedTopics ?? [];
+  const attemptNumber = result?.attempt ?? fetchedReview?.attempt ?? course?.attempt ?? 1;
 
   return (
     <div>
-      <Breadcrumbs items={[{ label: 'Theory Dojo', to: `/theory-dojo?lesson=${lessonId}` }, { label: 'Puzzle result' }]} />
+      <Breadcrumbs
+        items={[
+          { label: 'Theory Dojo', to: `/theory-dojo?${courseQuery}lesson=${lessonId}` },
+          { label: 'Puzzle result' },
+        ]}
+      />
 
       <div className="mt-5 grid gap-6 lg:grid-cols-[1.3fr_1fr]">
         <Panel className="p-6 md:p-8">
-          <p className="text-sm font-medium text-muted">{course?.title ?? 'Theory Dojo'}</p>
+          <p className="text-sm font-medium text-muted">{courseTitle}</p>
           <h1 className="mt-1 text-3xl font-bold tracking-tight md:text-4xl">A little more practice</h1>
           <p className="mt-2 text-muted">Get all {total} answers correct to complete this lesson.</p>
           {missedTopics.length > 0 && (
@@ -51,7 +88,7 @@ export function PuzzlePractice() {
               <p className="text-4xl font-bold tracking-tight">
                 <span className="text-danger">{score}</span> / {total} correct
               </p>
-              <p className="mt-1 text-muted">Attempt {result?.attempt ?? course?.attempt ?? 1}</p>
+              <p className="mt-1 text-muted">Attempt {attemptNumber}</p>
             </div>
           </div>
           {results.length > 0 && (
@@ -60,10 +97,10 @@ export function PuzzlePractice() {
             </div>
           )}
           <div className="mt-7 grid gap-3">
-            <ButtonLink to={`/theory-dojo/puzzle?lesson=${lessonId}`} size="lg">
+            <ButtonLink to={`/theory-dojo/puzzle?${courseQuery}lesson=${lessonId}`} size="lg">
               Try new questions
             </ButtonLink>
-            <ButtonLink to={`/theory-dojo?lesson=${lessonId}`} variant="secondary" size="lg">
+            <ButtonLink to={`/theory-dojo?${courseQuery}lesson=${lessonId}`} variant="secondary" size="lg">
               Back to lesson
             </ButtonLink>
           </div>
@@ -85,7 +122,16 @@ export function PuzzlePractice() {
             <div className="flex-1">
               <h2 className="text-lg font-semibold">Get mentor help</h2>
               <p className="mt-1 text-muted">Stuck on a concept? Get guidance from a mentor.</p>
-              <MentorHelpButton className="mt-4 w-full" />
+              <MentorHelpButton
+                className="mt-4 w-full"
+                context={{
+                  courseId,
+                  courseTitle,
+                  lessonId,
+                  lessonTitle,
+                  missedTopics,
+                }}
+              />
             </div>
           </div>
         </Panel>

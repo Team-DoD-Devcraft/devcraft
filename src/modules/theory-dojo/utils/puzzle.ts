@@ -5,7 +5,7 @@ export function normalizeAnswer(value: string) {
 }
 
 export function isAnswerCorrect(question: PuzzleQuestion, value: string | undefined) {
-  if (!value) return false;
+  if (!value || !Array.isArray(question?.answers)) return false;
   const normalized = normalizeAnswer(value);
   return question.answers.some((answer) => normalizeAnswer(answer) === normalized);
 }

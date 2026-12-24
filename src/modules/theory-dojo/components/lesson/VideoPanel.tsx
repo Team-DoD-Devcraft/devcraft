@@ -6,26 +6,37 @@ import type { VideoLessonData } from '../../types/learning';
 
 interface VideoPanelProps {
   courseTitle?: string;
+  lessonId?: number;
   video?: VideoLessonData | null;
+  hasTranscript?: boolean;
+  onOpenTranscript?: () => void;
   learningOutcomes?: string[];
   nextLesson?: { title: string; meta: string; to?: string } | null;
   onVerifyCheckpoint?: (sec: number, answer: string) => Promise<{ isCorrect: boolean; explanation?: string }>;
 }
 
 export function VideoPanel({
-  courseTitle,
+  lessonId,
   video,
+  hasTranscript = false,
+  onOpenTranscript,
   learningOutcomes = [],
   nextLesson,
   onVerifyCheckpoint,
 }: VideoPanelProps) {
   return (
     <div>
-      <VideoPlayer courseTitle={courseTitle} video={video} onVerifyCheckpoint={onVerifyCheckpoint} />
-      {video?.caption && <p className="mt-4 text-sm text-muted">{video.caption}</p>}
+      <VideoPlayer
+        lessonId={lessonId}
+        video={video}
+        hasTranscript={hasTranscript}
+        onOpenTranscript={onOpenTranscript}
+        onVerifyCheckpoint={onVerifyCheckpoint}
+      />
+
       <div className="mt-8 grid gap-8 md:grid-cols-[1.4fr_1fr]">
         <div>
-          <h2 className="text-lg font-semibold">What you'll learn</h2>
+          <h2 className="text-lg font-semibold text-ink">What you&apos;ll learn</h2>
           {learningOutcomes.length === 0 ? (
             <p className="mt-3 text-sm text-muted">No learning outcomes available.</p>
           ) : (

@@ -5,6 +5,7 @@ import { Button } from '../../../../components/ui/Button';
 import { ButtonLink } from '../../../../components/ui/ButtonLink';
 import { ScorePill } from './ScorePill';
 import { StatusLabel } from './StatusLabel';
+import { prefetchAttemptReview, prefetchPuzzlesByLesson } from '../../services/theoryDojoApi';
 import type { GlyphTone, ProgressLesson } from '../../types/learning';
 
 const glyphTone: Record<GlyphTone, string> = {
@@ -15,15 +16,29 @@ const glyphTone: Record<GlyphTone, string> = {
 };
 
 interface ProgressRowProps {
+  courseId?: string;
   lesson: ProgressLesson;
   open: boolean;
   onToggle: () => void;
+  onReviewAttempt?: (attemptId: string) => void;
+  reviewLoadingId?: string | null;
 }
 
-export function ProgressRow({ lesson, open, onToggle }: ProgressRowProps) {
-  const latest = lesson.attempts[0];
-  const passed = latest.score === latest.total;
+export function ProgressRow({
+  courseId,
+  lesson,
+  open,
+  onToggle,
+  onReviewAttempt,
+  reviewLoadingId,
+}: ProgressRowProps) {
+  const latest = lesson.attempts[0] ?? null;
+  const passed = Boolean(
+    lesson.completed ||
+      (latest && (latest.passed ?? (latest.total > 0 && latest.score === latest.total)))
+  );
   const panelId = `attempts-${lesson.id}`;
+  const courseQuery = courseId ? `course=${encodeURIComponent(courseId)}&` : '';
 
   return (
     <li className="border-b border-line last:border-0">
@@ -42,25 +57,40 @@ export function ProgressRow({ lesson, open, onToggle }: ProgressRowProps) {
         </button>
         <div className="flex min-w-0 items-center gap-3">
           <span
-            className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl font-mono text-sm font-bold ${glyphTone[lesson.tone]}`}
+            className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl font-mono text-sm font-bold ${
+              glyphTone[lesson.tone] || glyphTone.primary
+            }`}
           >
             {lesson.glyph}
           </span>
           <div className="min-w-0">
-            <p className="truncate font-semibold">{lesson.title}</p>
+            <div className="flex items-center gap-2">
+              <p className="truncate font-semibold">{lesson.title}</p>
+              {lesson.archived && (
+                <span className="shrink-0 rounded-md bg-subtle px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted">
+                  Archived
+                </span>
+              )}
+            </div>
             <p className="truncate text-sm text-muted">{lesson.course}</p>
           </div>
         </div>
         <p className="hidden text-sm md:block">
-          Attempt {latest.attempt} · {latest.date.split(',')[0]}
+          {latest ? `Attempt ${latest.attempt} · ${latest.date.split(',')[0]}` : 'Notes / video'}
         </p>
         <div className="hidden items-center gap-3 md:flex">
-          <ScorePill score={latest.score} total={latest.total} />
+          {latest ? (
+            <ScorePill score={latest.score} total={latest.total} />
+          ) : (
+            <span className="rounded-full bg-subtle px-2.5 py-1 text-xs font-medium text-muted">
+              No puzzles
+            </span>
+          )}
           <StatusLabel passed={passed} />
         </div>
         <div className="hidden justify-end md:flex">
           <Button variant="secondary" size="sm" onClick={onToggle} className="w-32">
-            {open ? 'Hide attempts' : 'View attempts'}
+            {open ? 'Hide details' : latest ? 'View attempts' : 'View details'}
           </Button>
         </div>
       </div>
@@ -75,23 +105,76 @@ export function ProgressRow({ lesson, open, onToggle }: ProgressRowProps) {
             className="overflow-hidden bg-subtle/30"
           >
             <div className="space-y-2 px-4 py-4 md:px-14">
-              {lesson.attempts.map((a) => (
-                <div
-                  key={a.attempt}
-                  className="flex items-center justify-between rounded-xl bg-white px-4 py-3 text-sm shadow-sm ring-1 ring-line"
-                >
-                  <div>
-                    <span className="font-semibold">Attempt {a.attempt}</span>
-                    <span className="text-muted"> · {a.date}</span>
-                  </div>
-                  <div className="flex items-center gap-3">
-                    <ScorePill score={a.score} total={a.total} />
-                    <ButtonLink to={`/theory-dojo/puzzle?lesson=${lesson.id}`} variant="ghost" size="sm">
-                      Retry
+              {lesson.attempts.length === 0 ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white px-4 py-3 text-sm shadow-sm ring-1 ring-line">
+                  <span className="text-muted">
+                    {lesson.completed
+                      ? 'Completed directly via lesson notes or video. No puzzle attempts recorded yet.'
+                      : 'No puzzle attempts recorded for this lesson yet.'}
+                  </span>
+                  {!lesson.archived && (
+                    <ButtonLink
+                      to={`/theory-dojo/puzzle?${courseQuery}lesson=${lesson.id}`}
+                      variant="secondary"
+                      size="sm"
+                    >
+                      Start puzzle
                     </ButtonLink>
-                  </div>
+                  )}
                 </div>
-              ))}
+              ) : (
+                lesson.attempts.map((a) => (
+                  <div
+                    key={a.attemptId || a.attempt}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white px-4 py-3 text-sm shadow-sm ring-1 ring-line"
+                  >
+                    <div>
+                      <span className="font-semibold">Attempt {a.attempt}</span>
+                      <span className="text-muted"> · {a.date}</span>
+                      {typeof a.xpAwarded === 'number' && a.xpAwarded > 0 && (
+                        <span className="ml-2 rounded-full bg-success-50 px-2 py-0.5 text-xs font-semibold text-success-700">
+                          +{a.xpAwarded} XP
+                        </span>
+                      )}
+                      {a.missedTopics && a.missedTopics.length > 0 && (
+                        <span className="mt-1 block text-xs text-muted">
+                          Review: {a.missedTopics.join(', ')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <ScorePill score={a.score} total={a.total} />
+                      {a.attemptId && onReviewAttempt && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onMouseEnter={() => prefetchAttemptReview(a.attemptId!)}
+                          onFocus={() => prefetchAttemptReview(a.attemptId!)}
+                          onClick={() => onReviewAttempt(a.attemptId!)}
+                          disabled={reviewLoadingId === a.attemptId}
+                        >
+                          {reviewLoadingId === a.attemptId ? 'Loading...' : 'View answers'}
+                        </Button>
+                      )}
+                      {!lesson.archived && (
+                        <ButtonLink
+                          to={`/theory-dojo/puzzle?${courseQuery}lesson=${lesson.id}`}
+                          onMouseEnter={() =>
+                            courseId && prefetchPuzzlesByLesson(Number(lesson.id), courseId)
+                          }
+                          onFocus={() =>
+                            courseId && prefetchPuzzlesByLesson(Number(lesson.id), courseId)
+                          }
+                          variant="ghost"
+                          size="sm"
+                        >
+                          Retry
+                        </ButtonLink>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </motion.div>
         )}
