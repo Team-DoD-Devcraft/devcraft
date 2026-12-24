@@ -1,73 +1,71 @@
-import React, { FormEvent, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { FormEvent, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeftIcon, ArrowUpRightIcon, EyeIcon, FileTextIcon, SendIcon } from 'lucide-react';
 import { toast } from 'sonner';
-import { getStoredUser } from '../../../utils/auth';
-import { BlogArticle, BlogCategory, blogCategories } from '../data/blogs';
+import { BlogCategory, blogCategories } from '../data/blogs';
 import { BlogSectionNav } from '../components/BlogSectionNav';
-import { publishBlogArticle } from '../services/blogService';
-
-const accents = [
-  'from-blue-500/25 via-cyan-400/15 to-violet-500/25',
-  'from-cyan-500/25 via-sky-400/15 to-blue-500/25',
-  'from-emerald-500/25 via-teal-400/15 to-cyan-500/25',
-  'from-fuchsia-500/25 via-violet-400/15 to-indigo-500/25',
-  'from-amber-500/25 via-orange-400/15 to-rose-500/25',
-];
-
-function slugify(value: string) {
-  return value
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
-}
+import { BlogWriteInput, createBlog, fetchMyBlogById, updateBlog } from '../services/blogApi';
 
 export function BlogWritePage() {
   const navigate = useNavigate();
-  const user = getStoredUser();
+  const [searchParams] = useSearchParams();
+  const editId = searchParams.get('edit');
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
+  const [coverImage, setCoverImage] = useState('');
   const [category, setCategory] = useState<BlogCategory | ''>('');
   const [content, setContent] = useState('');
+  const [loadError, setLoadError] = useState('');
+
+  useEffect(() => {
+    if (!editId) return;
+    const controller = new AbortController();
+    void fetchMyBlogById(undefined, editId, controller.signal)
+      .then((article) => {
+        setTitle(article.title);
+        setSummary(article.excerpt);
+        setCoverImage(article.coverImage ?? '');
+        setContent(article.content ?? '');
+        const tag = article.tags?.[0];
+        setCategory((blogCategories.find((item) => item !== 'All Articles' && item.toLowerCase() === tag?.toLowerCase()) as BlogCategory | undefined) ?? '');
+      })
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        setLoadError(error instanceof Error ? error.message : 'Could not load this blog.');
+      });
+    return () => controller.abort();
+  }, [editId]);
 
   const readMinutes = useMemo(() => {
     const words = content.trim().split(/\s+/).filter(Boolean).length;
     return Math.max(1, Math.ceil(words / 220));
   }, [content]);
 
-  const handlePublish = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!category) {
       toast.error('Choose a topic for your article');
       return;
     }
 
-    const createdAt = new Date();
-    const baseSlug = slugify(title);
-    const article: BlogArticle = {
-      id: `author-${createdAt.getTime()}`,
-      slug: `${baseSlug}-${createdAt.getTime().toString().slice(-5)}`,
-      title: title.trim(),
-      summary: summary.trim(),
-      category,
-      author: user.fullName,
-      initials: user.initials,
-      publishedAt: createdAt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
-      readMinutes,
-      reads: 0,
-      accent: accents[createdAt.getTime() % accents.length],
-      content: content.trim(),
-      ownerUsername: user.username,
-      status: 'published',
-    };
-
     try {
-      publishBlogArticle(article);
-      toast.success('Your article is published');
-      navigate(`/blogs/${article.slug}`);
-    } catch {
-      toast.error('Could not save this article in the browser. Check available storage and try again.');
+      const submitter = (event.nativeEvent as SubmitEvent).submitter;
+      const status = submitter instanceof HTMLButtonElement && submitter.value === 'draft' ? 'draft' : 'published';
+      const input: BlogWriteInput = {
+        title: title.trim(),
+        excerpt: summary.trim(),
+        content: content.trim(),
+        ...(coverImage.trim() ? { coverImage: coverImage.trim() } : {}),
+        tags: [category],
+        status,
+      };
+      const article = editId
+        ? await updateBlog(undefined, editId, input)
+        : await createBlog(undefined, input);
+      toast.success(status === 'draft' ? 'Your draft was saved' : 'Your article is published');
+      navigate(status === 'draft' ? '/blogs/mine' : `/blogs/${article.slug}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not publish this article.');
     }
   };
 
@@ -80,16 +78,16 @@ export function BlogWritePage() {
           <Link to="/blogs" className="mb-4 inline-flex items-center gap-2 text-sm font-semibold text-muted hover:text-brand">
             <ArrowLeftIcon className="h-4 w-4" /> Back to Explore Blogs
           </Link>
-          <h1 className="text-3xl font-extrabold tracking-tight text-ink-900 sm:text-4xl">Write a Blog</h1>
+          <h1 className="text-3xl font-extrabold tracking-tight text-ink-900 sm:text-4xl">{editId ? 'Edit Blog' : 'Write a Blog'}</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-muted">Share a practical lesson, project walkthrough, or idea with the DevCraft community.</p>
         </div>
-        <div className="flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2 text-sm text-muted">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-100 text-xs font-bold text-brand-700">{user.initials}</span>
-          Writing as <span className="font-semibold text-ink-800">{user.fullName}</span>
+        <div role="status" className="rounded-xl border border-brand/20 bg-brand-50 px-4 py-3 text-sm text-ink-700">
+          Publishing requires a verified Central Auth access token. The API will not accept a local profile as identity.
         </div>
       </header>
 
-      <form onSubmit={handlePublish} className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
+      {loadError && <div role="alert" className="rounded-xl border border-danger/20 bg-white px-4 py-3 text-sm text-danger">{loadError}</div>}
+      <form onSubmit={handleSubmit} className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
         <section className="space-y-5 rounded-2xl border border-line bg-white p-5 shadow-sm sm:p-7">
           <label className="block">
             <span className="mb-2 block text-sm font-semibold text-ink-800">Article title <span className="text-danger">*</span></span>
@@ -134,6 +132,11 @@ export function BlogWritePage() {
           </label>
 
           <label className="block">
+            <span className="mb-2 block text-sm font-semibold text-ink-800">Cover image URL <span className="text-xs font-normal text-muted">optional</span></span>
+            <input type="url" maxLength={2048} value={coverImage} onChange={(event) => setCoverImage(event.target.value)} placeholder="https://example.com/cover.jpg" className="h-12 w-full rounded-xl border border-line bg-white px-4 text-sm text-ink-900 outline-none transition placeholder:text-ink-400 focus:border-brand focus:ring-2 focus:ring-brand/15" />
+          </label>
+
+          <label className="block">
             <span className="mb-2 block text-sm font-semibold text-ink-800">Article content <span className="text-danger">*</span></span>
             <textarea
               required
@@ -149,9 +152,12 @@ export function BlogWritePage() {
 
           <div className="flex flex-col-reverse gap-3 border-t border-line pt-5 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted">Review your title and content before publishing.</p>
-            <button type="submit" className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-brand px-5 text-sm font-semibold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2">
-              Publish article <SendIcon className="h-4 w-4" />
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" name="status" value="draft" className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-line bg-white px-4 text-sm font-semibold text-ink-700 hover:border-brand hover:text-brand">Save draft</button>
+              <button type="submit" name="status" value="published" className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-brand px-5 text-sm font-semibold text-white shadow-lg shadow-brand/20 transition hover:bg-brand-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2">
+                Publish article <SendIcon className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </section>
 
@@ -168,7 +174,7 @@ export function BlogWritePage() {
               <p className="mt-2 line-clamp-4 text-sm leading-6 text-ink-600">{summary || 'Add a short summary to help readers decide whether this article is for them.'}</p>
             </div>
             <div className="mt-4 flex items-center justify-between text-xs text-muted">
-              <span>{user.fullName}</span>
+              <span>Signed-in author</span>
               <span>{readMinutes} min read</span>
             </div>
           </div>
