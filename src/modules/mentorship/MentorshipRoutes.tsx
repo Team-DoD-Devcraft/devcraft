@@ -9,44 +9,48 @@ import { BookSession } from './pages/BookSession';
 import { FindMentors } from './pages/FindMentors';
 import { AIMentor } from './pages/AIMentor';
 import { Overview } from './pages/Overview';
-import { MentorDashboard } from './pages/MentorDashboard';
+import { MentorOverview } from './pages/mentor/MentorOverview';
+import { MentorSessions } from './pages/mentor/MentorSessions';
+import { MentorAvailability } from './pages/mentor/MentorAvailability';
+import { MentorPricing } from './pages/mentor/MentorPricing';
 
 export function MentorshipRoutes() {
-  const [role, setRole] = useState(() => getStoredUser().role);
+  const [isMentor, setIsMentor] = useState(() => getStoredUser()?.role === 'mentor');
 
   useEffect(() => {
-    const syncRole = () => setRole(getStoredUser().role);
+    const syncRole = () => setIsMentor(getStoredUser()?.role === 'mentor');
     window.addEventListener('devcraft_user_changed', syncRole);
-    return () => window.removeEventListener('devcraft_user_changed', syncRole);
+    window.addEventListener('storage', syncRole);
+    return () => {
+      window.removeEventListener('devcraft_user_changed', syncRole);
+      window.removeEventListener('storage', syncRole);
+    };
   }, []);
-
-  if (role === 'mentor') {
-    return (
-      <div className="mx-auto max-w-7xl px-6 py-8">
-        <Routes>
-          <Route index element={<MentorDashboard />} />
-          <Route path="mentor" element={<MentorDashboard />} />
-          <Route path="*" element={<Navigate to="/mentorship" replace />} />
-        </Routes>
-      </div>
-    );
-  }
 
   return (
     <div className="mx-auto max-w-7xl px-6 py-8">
       <MentorshipTabs />
 
-      <Routes>
-        <Route index element={<Overview />} />
-        <Route path="ai-mentor" element={<AIMentor />} />
-        <Route path="mentors" element={<FindMentors />} />
-        <Route path="mentors/:mentorId/book" element={<BookSession />} />
-        <Route path="sessions" element={<MySessions />} />
-        <Route path="wallet" element={<CoinWallet />} />
-        <Route path="rewards" element={<MyRewards />} />
-        <Route path="mentor" element={<Navigate to="/mentorship" replace />} />
-        <Route path="*" element={<Navigate to="/mentorship" replace />} />
-      </Routes>
+      {isMentor ? (
+        <Routes>
+          <Route index element={<MentorOverview />} />
+          <Route path="sessions" element={<MentorSessions />} />
+          <Route path="availability" element={<MentorAvailability />} />
+          <Route path="pricing" element={<MentorPricing />} />
+          <Route path="*" element={<Navigate to="/mentorship" replace />} />
+        </Routes>
+      ) : (
+        <Routes>
+          <Route index element={<Overview />} />
+          <Route path="ai-mentor" element={<AIMentor />} />
+          <Route path="mentors" element={<FindMentors />} />
+          <Route path="mentors/:mentorId/book" element={<BookSession />} />
+          <Route path="sessions" element={<MySessions />} />
+          <Route path="wallet" element={<CoinWallet />} />
+          <Route path="rewards" element={<MyRewards />} />
+          <Route path="*" element={<Navigate to="/mentorship" replace />} />
+        </Routes>
+      )}
     </div>
   );
 }

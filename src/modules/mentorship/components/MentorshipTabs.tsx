@@ -11,18 +11,27 @@ const studentTabs = [
   { label: 'My Rewards', to: '/mentorship/rewards', end: false },
 ];
 
+const mentorTabs = [
+  { label: 'Overview', to: '/mentorship', end: true },
+  { label: 'My Sessions', to: '/mentorship/sessions', end: false },
+  { label: 'Availability', to: '/mentorship/availability', end: false },
+  { label: 'Pricing', to: '/mentorship/pricing', end: false },
+];
+
 export function MentorshipTabs() {
-  const [role, setRole] = useState(() => getStoredUser().role);
+  const [isMentor, setIsMentor] = useState(() => getStoredUser()?.role === 'mentor');
 
   useEffect(() => {
-    const syncRole = () => setRole(getStoredUser().role);
+    const syncRole = () => setIsMentor(getStoredUser()?.role === 'mentor');
     window.addEventListener('devcraft_user_changed', syncRole);
-    return () => window.removeEventListener('devcraft_user_changed', syncRole);
+    window.addEventListener('storage', syncRole);
+    return () => {
+      window.removeEventListener('devcraft_user_changed', syncRole);
+      window.removeEventListener('storage', syncRole);
+    };
   }, []);
 
-  if (role === 'mentor') {
-    return null;
-  }
+  const tabs = isMentor ? mentorTabs : studentTabs;
 
   return (
     <nav
@@ -30,7 +39,7 @@ export function MentorshipTabs() {
       className="mb-6 overflow-x-auto rounded-2xl border border-line bg-white p-2 shadow-card"
     >
       <div className="flex min-w-max gap-1">
-        {studentTabs.map((tab) => (
+        {tabs.map((tab) => (
           <NavLink
             key={tab.to}
             to={tab.to}
