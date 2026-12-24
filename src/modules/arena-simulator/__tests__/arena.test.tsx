@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { StatsStrip } from '../../landing-dashboard/components/dashboard/StatsStrip';
 import { TopBar } from '../../../components/layout/TopBar';
 import { clearStoredUser, saveStoredUser } from '../../../utils/auth';
 import { getAccessToken, setAccessToken, TOKEN_STORAGE_KEY } from '../../../utils/accessToken';
@@ -390,7 +391,9 @@ describe('Arena sessions and progression', () => {
       }
     });
     setAccessToken(alice);
-    const { result } = renderArena();
+    const { result } = renderHook(useArena, {
+      wrapper: ({ children }) => <ArenaProvider>{children}<StatsStrip /></ArenaProvider>,
+    });
     await waitFor(() => expect(result.current.hydrating).toBe(false));
     await act(async () => { await result.current.startAttempt('counter'); });
     expect(result.current.attempt).toMatchObject({ challengeId: 'counter', status: 'running', livesLeft: 3 });
@@ -410,6 +413,10 @@ describe('Arena sessions and progression', () => {
     expect(result.current.lastRun).toMatchObject({ xpEarned: 250, newlyGrantedBadges: ['first-fix'] });
     expect(result.current.profile.totalXp).toBe(250);
     expect(result.current.badges[0].earned).toBe(true);
+    expect(screen.getByText(/250 XP, Level 2/)).toBeTruthy();
+    expect(screen.getByText('250 XP to level 3')).toBeTruthy();
+    expect(screen.getByText('First Fix')).toBeTruthy();
+    expect(screen.getByText('#2')).toBeTruthy();
     expect(submitted).toBe(2);
   });
 
@@ -924,4 +931,41 @@ describe('ArenaOverview filtering and pagination', () => {
     act(() => screen.getByRole('button', { name: 'Retry' }).click());
     await screen.findByRole('row', { name: /Weekly Leader/ });
   });
+});
+
+it('shows published personal rank outside the top row, level progress and earned badges', async () => {
+  const alice = token('alice');
+  mockBackend({ [alice]: 'alice' }, ({path}) => {
+    if (path.endsWith('/me/progress')) return Response.json(progress('alice', 725));
+    if (path.endsWith('/global')) return Response.json({ ...board(), you: { rank: 53, xp: 600, score: 600 } });
+    if (path.endsWith('/badges')) return Response.json({ badges: [
+      {badgeKey: 'first', badgeName: 'First Fix', earned: true},
+      {badgeKey: 'five', badgeName: 'Five Fixes', earned: false},
+    ] });
+  });
+  setAccessToken(alice);
+  render(<ArenaProvider><StatsStrip /></ArenaProvider>);
+  expect(screen.getAllByText(/Loading/).length).toBeGreaterThan(0);
+  expect(await screen.findByText(/725 XP/)).toBeTruthy();
+  expect(screen.getByText(/275 XP to level 4/)).toBeTruthy();
+  expect(screen.getByText('#53')).toBeTruthy();
+  expect(screen.getByText('First Fix')).toBeTruthy();
+  expect(screen.queryByText('Five Fixes')).toBeNull();
+});
+
+it('distinguishes failed progress from zero and permits retry', async () => {
+  const alice = token('alice');
+  let failed = true;
+  mockBackend({ [alice]: 'alice' }, ({path}) => {
+    if (path.endsWith('/me/progress') && failed) return new Response(null, {status: 503});
+    if (path.endsWith('/global')) return Response.json({ ...board(), you: null });
+  });
+  setAccessToken(alice);
+  render(<ArenaProvider><StatsStrip /></ArenaProvider>);
+  const retry = await screen.findByRole('button', {name: 'Retry progression'});
+  expect(screen.queryByText(/0 XP, Level/)).toBeNull();
+  expect(screen.getByText('Unranked')).toBeTruthy();
+  failed = false;
+  act(() => retry.click());
+  expect(await screen.findByText(/0 XP, Level 2/)).toBeTruthy();
 });

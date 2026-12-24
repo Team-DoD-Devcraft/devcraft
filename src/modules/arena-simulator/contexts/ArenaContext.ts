@@ -12,6 +12,10 @@ import type {
 
 export interface ArenaContextValue {
   hydrating: boolean;
+  progressStatus: 'loading' | 'ready' | 'error';
+  badgeStatus: 'loading' | 'ready' | 'error';
+  rankStatus: 'loading' | 'ready' | 'error' | 'pending';
+  nextPublication: string | null;
   challenges: Challenge[];
   challengesLoading: boolean;
   challengesLoadingMore: boolean;
