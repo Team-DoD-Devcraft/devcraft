@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { ArrowLeftIcon, ArrowRightIcon, CircleCheckIcon, FileTextIcon } from 'lucide-react';
 import { Breadcrumbs } from '../../../components/ui/Breadcrumbs';
@@ -10,50 +10,149 @@ import { MentorHelpButton } from '../../../components/ui/MentorHelpButton';
 import { StreakFlame } from '../../../components/ui/StreakFlame';
 import { ProgressBar } from '../../../components/ui/ProgressBar';
 import { AnswerReviewItem } from '../components/result/AnswerReviewItem';
-import type { CourseInfo, PuzzleSubmitResult } from '../types/learning';
+import { fetchAttemptReview, fetchCourse, fetchLessonDetail, fetchUserProgress } from '../services/theoryDojoApi';
+import type { CourseInfo, GradedQuestionResult, PuzzleSubmitResult } from '../types/learning';
 
 export function PuzzleComplete() {
   const reduce = useReducedMotion();
   const navigate = useNavigate();
+  const [params] = useSearchParams();
   const [showReview, setShowReview] = useState(false);
 
   const state = useLocation().state as {
     result?: PuzzleSubmitResult;
     lessonId?: number;
+    nextLessonId?: number | null;
     course?: Partial<CourseInfo>;
   } | null;
 
+  const queryCourse = params.get('course')?.trim() || '';
+  const queryLesson = params.get('lesson');
+  const queryAttemptId = params.get('attemptId')?.trim() || '';
+
+  const [fetchedReview, setFetchedReview] = useState<{
+    attempt: number;
+    score: number;
+    total: number;
+    xpAwarded: number;
+    results: GradedQuestionResult[];
+    courseId: string;
+    courseTitle: string;
+    lessonId: number;
+    lessonTitle: string;
+    totalLessons: number;
+    completedCount: number;
+    streakDays: number;
+    nextLessonId: number | null;
+  } | null>(null);
+  const [resolvedNextLessonId, setResolvedNextLessonId] = useState<number | null>(
+    state?.nextLessonId ?? null
+  );
+
   const result = state?.result;
   const course = state?.course;
-  const lessonId = state?.lessonId ?? course?.lessonIndex ?? 1;
+  const courseId = course?.id || queryCourse || fetchedReview?.courseId || '';
+  const lessonId =
+    state?.lessonId ??
+    ((queryLesson ? parseInt(queryLesson, 10) : NaN) ||
+      fetchedReview?.lessonId ||
+      course?.lessonIndex ||
+      1);
 
-  const score = result?.score ?? 0;
-  const total = result?.total ?? 0;
-  const attempt = result?.attempt ?? course?.attempt ?? 1;
-  const streakDays = result?.streakDays ?? course?.streakDays ?? 1;
-  const completedLessons = result?.completedLessons?.length ?? course?.lessonIndex ?? 0;
-  const totalLessons = course?.totalLessons ?? 8;
+  useEffect(() => {
+    let cancelled = false;
+    if (result && state?.nextLessonId !== undefined) return;
+
+    const loadMissingContext = async () => {
+      try {
+        const detail = lessonId ? await fetchLessonDetail(lessonId).catch(() => null) : null;
+        if (!cancelled && detail?.nextLesson?.lessonId) {
+          setResolvedNextLessonId(detail.nextLesson.lessonId);
+        }
+
+        if (!result && queryAttemptId) {
+          const review = await fetchAttemptReview(queryAttemptId);
+          const [courseDoc, progressDoc] = await Promise.all([
+            review.courseId ? fetchCourse(review.courseId).catch(() => null) : Promise.resolve(null),
+            review.courseId ? fetchUserProgress(review.courseId).catch(() => null) : Promise.resolve(null),
+          ]);
+          if (!cancelled) {
+            setFetchedReview({
+              attempt: review.attempt,
+              score: review.score,
+              total: review.total,
+              xpAwarded: review.xpAwarded,
+              results: review.results,
+              courseId: review.courseId,
+              courseTitle: review.courseTitle,
+              lessonId: review.lessonId,
+              lessonTitle: review.lessonTitle,
+              totalLessons: courseDoc?.totalLessons ?? 0,
+              completedCount: progressDoc?.completedLessons?.length ?? 0,
+              streakDays: progressDoc?.stats?.streakDays ?? 1,
+              nextLessonId: detail?.nextLesson?.lessonId ?? null,
+            });
+          }
+        }
+      } catch {
+        // Keep available route state
+      }
+    };
+
+    void loadMissingContext();
+    return () => {
+      cancelled = true;
+    };
+  }, [result, state?.nextLessonId, queryAttemptId, lessonId]);
+
+  const score = result?.score ?? fetchedReview?.score ?? 0;
+  const total = result?.total ?? fetchedReview?.total ?? 0;
+  const attempt = result?.attempt ?? fetchedReview?.attempt ?? course?.attempt ?? 1;
+  const xpAwarded = result?.xpAwarded ?? fetchedReview?.xpAwarded ?? 0;
+  const streakDays = result?.streakDays ?? fetchedReview?.streakDays ?? course?.streakDays ?? 1;
+  const completedLessons =
+    result?.completedLessons?.length ?? fetchedReview?.completedCount ?? course?.lessonIndex ?? 0;
+  const totalLessons = course?.totalLessons ?? fetchedReview?.totalLessons ?? 8;
   const pct = totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
-  const reviewItems = result?.results ?? [];
+  const reviewItems = result?.results ?? fetchedReview?.results ?? [];
+  const nextId = state?.nextLessonId ?? resolvedNextLessonId ?? fetchedReview?.nextLessonId ?? null;
+  const courseTitle = course?.title ?? fetchedReview?.courseTitle ?? 'Theory Dojo';
+  const lessonTitle = course?.lessonTitle ?? fetchedReview?.lessonTitle ?? 'Lesson Result';
+  const courseQuery = courseId ? `course=${encodeURIComponent(courseId)}&` : '';
 
   const handleNextLesson = () => {
-    const nextIndex = lessonId + 1;
-    navigate(nextIndex <= totalLessons ? `/theory-dojo?lesson=${nextIndex}` : '/theory-dojo');
+    if (nextId) {
+      navigate(`/theory-dojo?${courseQuery}lesson=${nextId}`);
+      return;
+    }
+    navigate(courseId ? `/theory-dojo?course=${encodeURIComponent(courseId)}` : '/theory-dojo');
   };
 
   return (
     <div>
       <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div>
-          <Breadcrumbs items={[{ label: 'Theory Dojo', to: '/theory-dojo' }, { label: 'Puzzle result' }]} />
+          <Breadcrumbs
+            items={[
+              { label: 'Theory Dojo', to: `/theory-dojo?${courseQuery}lesson=${lessonId}` },
+              { label: 'Puzzle result' },
+            ]}
+          />
           <h1 className="mt-3 text-3xl font-bold tracking-tight md:text-4xl">
-            {course?.lessonTitle ?? 'Lesson Result'}
+            {lessonTitle}
           </h1>
           <p className="mt-2 text-muted">
-            {course?.title ?? 'Theory Dojo'} · Lesson {course?.lessonIndex ?? lessonId} of {totalLessons}
+            {courseTitle} · Lesson {course?.lessonIndex ?? lessonId} of {totalLessons}
           </p>
         </div>
-        <MentorHelpButton />
+        <MentorHelpButton
+          context={{
+            courseId,
+            courseTitle,
+            lessonId,
+            lessonTitle,
+          }}
+        />
       </div>
 
       <Panel className="mx-auto mt-8 max-w-2xl p-6 text-center md:p-10">
@@ -68,7 +167,7 @@ export function PuzzleComplete() {
         </motion.div>
         <h2 className="mt-6 text-3xl font-bold tracking-tight md:text-[40px] md:leading-tight">Lesson completed!</h2>
         <p className="mt-2 text-lg font-medium text-muted">
-          You mastered {course?.lessonTitle ?? 'this lesson'}.
+          You mastered {lessonTitle}.
         </p>
 
         <div className="mx-auto mt-7 max-w-sm rounded-2xl border border-success-100 bg-success-50 px-6 py-5">
@@ -77,7 +176,7 @@ export function PuzzleComplete() {
           </p>
           <p className="mt-1 text-muted">
             Attempt {attempt}
-            {result?.xpAwarded ? ` · +${result.xpAwarded} XP` : ''}
+            {xpAwarded ? ` · +${xpAwarded} XP` : ''}
           </p>
           <p className="mt-3 inline-flex items-center gap-2 font-semibold text-success-700">
             <CircleCheckIcon className="h-5 w-5 fill-success text-white" />
@@ -95,7 +194,7 @@ export function PuzzleComplete() {
 
         <div className="mb-2 flex items-center justify-between text-sm">
           <p>
-            <span className="font-semibold">{course?.title ?? 'Course'}</span>
+            <span className="font-semibold">{courseTitle}</span>
             <span className="text-muted">
               {' '}
               · {completedLessons} of {totalLessons} lessons completed
@@ -106,7 +205,7 @@ export function PuzzleComplete() {
         <ProgressBar value={pct} label="Course progress" />
 
         <Button size="lg" className="mt-7 w-full" onClick={handleNextLesson}>
-          Next lesson
+          {nextId ? 'Next lesson' : 'Back to course'}
           <ArrowRightIcon className="h-4 w-4 transition-transform duration-150 ease-snappy group-hover:translate-x-0.5" />
         </Button>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -120,7 +219,7 @@ export function PuzzleComplete() {
             <FileTextIcon className="h-4 w-4" />
             {showReview ? 'Hide answers' : 'Review answers'}
           </Button>
-          <ButtonLink to={`/theory-dojo?lesson=${lessonId}`} variant="secondary" size="lg">
+          <ButtonLink to={`/theory-dojo?${courseQuery}lesson=${lessonId}`} variant="secondary" size="lg">
             <ArrowLeftIcon className="h-4 w-4 transition-transform duration-150 ease-snappy group-hover:-translate-x-0.5" />
             Back to lessons
           </ButtonLink>
