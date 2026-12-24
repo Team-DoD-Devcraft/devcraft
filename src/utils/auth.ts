@@ -1,4 +1,4 @@
-import { clearAccessToken, getAccessTokenSubject } from "./accessToken";
+import { clearAccessToken, getAccessTokenClaims, getAccessTokenSubject } from "./accessToken";
 
 export interface DevCraftUser {
   subject?: string;
@@ -18,10 +18,41 @@ export const DEFAULT_USER: DevCraftUser = {
 };
 let profile: DevCraftUser = DEFAULT_USER;
 
+function userFromTokenClaims(): DevCraftUser | null {
+  const claims = getAccessTokenClaims();
+  if (!claims) return null;
+  const subject = typeof claims.sub === "string" ? claims.sub : undefined;
+  const email = typeof claims.email === "string" ? claims.email : "";
+  const rawName =
+    (typeof claims.fullName === "string" && claims.fullName.trim()) ||
+    (typeof claims.name === "string" && claims.name.trim()) ||
+    (email ? email.split("@")[0] : "");
+  if (!subject && !rawName && !email) return null;
+  const parts = rawName.split(/\s+/).filter(Boolean);
+  const firstName = parts[0] || "";
+  const initials = parts
+    .map((s) => s[0])
+    .slice(0, 2)
+    .join("")
+    .toUpperCase();
+  return {
+    subject,
+    firstName,
+    fullName: rawName,
+    initials,
+    email,
+    username:
+      (typeof claims.username === "string" && claims.username) ||
+      (email ? email.split("@")[0] : ""),
+  };
+}
+
 export function getStoredUser(): DevCraftUser {
-  return profile.subject && profile.subject === getAccessTokenSubject()
-    ? profile
-    : DEFAULT_USER;
+  const activeSubject = getAccessTokenSubject();
+  if (profile.subject && profile.subject === activeSubject) {
+    return profile;
+  }
+  return userFromTokenClaims() ?? DEFAULT_USER;
 }
 
 export function saveStoredUser(user: Partial<DevCraftUser>): DevCraftUser {

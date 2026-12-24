@@ -67,11 +67,25 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [profileDropdownOpen]);
 
+  const displayName =
+    storedUser.fullName.trim() ||
+    (storedUser.email ? storedUser.email.split('@')[0] : 'Learner');
+  const displayInitials =
+    storedUser.initials.trim() ||
+    displayName
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => part[0])
+      .slice(0, 2)
+      .join('')
+      .toUpperCase() ||
+    'L';
+
   const userData = {
-    firstName: storedUser.firstName || 'Kaushalya',
-    fullName: storedUser.fullName || 'Kaushalya Wijesiri',
-    initials: storedUser.initials || 'KW',
-    email: storedUser.email || 'kaushalya@devcraft.io',
+    firstName: storedUser.firstName.trim() || displayName.split(/\s+/)[0] || 'Learner',
+    fullName: displayName,
+    initials: displayInitials,
+    email: storedUser.email.trim(),
   };
 
   const currentKey = pathname.replace(/^\//, '').split('/')[0] || 'dashboard';
@@ -125,7 +139,9 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
               >
                 <div className="border-b border-slate-100 px-3 py-2.5">
                   <p className="text-xs font-semibold text-slate-900">{userData.fullName}</p>
-                  <p className="text-[11px] text-slate-500 truncate">{userData.email}</p>
+                  {userData.email ? (
+                    <p className="text-[11px] text-slate-500 truncate">{userData.email}</p>
+                  ) : null}
                 </div>
                 <div className="pt-1 space-y-0.5">
                   <Link
