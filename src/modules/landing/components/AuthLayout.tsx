@@ -28,7 +28,7 @@ export function AuthLayout({ mode, title, subtitle, children }: AuthLayoutProps)
 
         <div className="relative z-10">
           <Link to="/" className="inline-flex items-center gap-2 text-white">
-            <Logo />
+            <Logo inverted asLink={false} />
           </Link>
 
           <h2 className="mt-14 text-5xl font-bold leading-[1.08] tracking-tight">
