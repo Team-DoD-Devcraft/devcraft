@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRightIcon, CircleCheckIcon } from 'lucide-react';
@@ -7,16 +7,23 @@ import { BackLink } from '../../../components/ui/BackLink';
 import { Breadcrumbs } from '../../../components/ui/Breadcrumbs';
 import { Panel } from '../../../components/ui/Panel';
 import { Button } from '../../../components/ui/Button';
+import { ButtonLink } from '../../../components/ui/ButtonLink';
 import { MentorHelpButton } from '../../../components/ui/MentorHelpButton';
 import { CodeBlock } from '../components/code/CodeBlock';
 import { QuestionStepper } from '../components/puzzle/QuestionStepper';
 import { HintPanel } from '../components/puzzle/HintPanel';
 import { usePuzzle } from '../hooks/usePuzzle';
 import {
+  createIdempotencyKey,
   fetchCourse,
+  fetchCourses,
   fetchLessonDetail,
   fetchPuzzlesByLesson,
   fetchUserProgress,
+  getCachedCourseSnapshot,
+  getCachedLessonDetailSnapshot,
+  getCachedPuzzlesSnapshot,
+  getCachedUserProgressSnapshot,
   submitPuzzleBatch,
 } from '../services/theoryDojoApi';
 import type { CourseInfo, PuzzleQuestion } from '../types/learning';
@@ -24,39 +31,113 @@ import type { CourseInfo, PuzzleQuestion } from '../types/learning';
 export function CodePuzzle() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
+  const paramCourse = params.get('course')?.trim() || '';
   const paramLesson = params.get('lesson');
 
-  const [lessonId, setLessonId] = useState<number>(1);
-  const [courseInfo, setCourseInfo] = useState<Partial<CourseInfo> | undefined>(undefined);
-  const [questions, setQuestions] = useState<PuzzleQuestion[]>([]);
-  const [loading, setLoading] = useState(true);
+  const parsedParamLesson = paramLesson ? parseInt(paramLesson, 10) : NaN;
+  const validParamLesson =
+    Number.isInteger(parsedParamLesson) && parsedParamLesson > 0 ? parsedParamLesson : 0;
+
+  const initialCourseCached = paramCourse ? getCachedCourseSnapshot(paramCourse) : null;
+  const initialLessonCached = validParamLesson
+    ? getCachedLessonDetailSnapshot(validParamLesson)
+    : null;
+  const initialPuzzlesCached =
+    paramCourse && validParamLesson
+      ? getCachedPuzzlesSnapshot(validParamLesson, paramCourse)
+      : null;
+  const initialProgressCached = paramCourse ? getCachedUserProgressSnapshot(paramCourse) : null;
+
+  const [courseId, setCourseId] = useState<string>(paramCourse);
+  const [lessonId, setLessonId] = useState<number>(validParamLesson || 1);
+  const [nextLessonId, setNextLessonId] = useState<number | null>(
+    () => initialLessonCached?.nextLesson?.lessonId ?? null
+  );
+  const [courseInfo, setCourseInfo] = useState<Partial<CourseInfo> | undefined>(() => {
+    if (!initialCourseCached || !initialLessonCached) return undefined;
+    const existingRow = initialProgressCached?.lessons?.find(
+      (l) => Number(l.id) === validParamLesson
+    );
+    return {
+      id: initialCourseCached.courseId,
+      title: initialCourseCached.title,
+      lessonTitle: initialLessonCached.title,
+      lessonIndex: initialLessonCached.order,
+      totalLessons: initialCourseCached.totalLessons,
+      level: initialLessonCached.level,
+      streakDays: initialProgressCached?.stats?.streakDays ?? 0,
+      attempt: (existingRow?.attempts?.length ?? 0) + 1,
+    };
+  });
+  const [questions, setQuestions] = useState<PuzzleQuestion[]>(() => initialPuzzlesCached ?? []);
+  const [loading, setLoading] = useState<boolean>(() => !initialPuzzlesCached);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const idempotencyRef = useRef<{ signature: string; key: string } | null>(null);
+
   const loadPuzzleData = useCallback(async () => {
-    setLoading(true);
+    if (!getCachedPuzzlesSnapshot(validParamLesson, paramCourse)) {
+      setLoading(true);
+    }
     setError(null);
     try {
+      let resolvedCourseId = paramCourse;
+      if (!resolvedCourseId) {
+        const availableCourses = await fetchCourses();
+        resolvedCourseId = availableCourses[0]?.courseId || '';
+      }
+      if (!resolvedCourseId) {
+        throw new Error('No courses available.');
+      }
+
+      if (validParamLesson > 0) {
+        const [courseRes, progressRes, lessonRes, puzzlesRes] = await Promise.all([
+          fetchCourse(resolvedCourseId),
+          fetchUserProgress(resolvedCourseId).catch(() => null),
+          fetchLessonDetail(validParamLesson),
+          fetchPuzzlesByLesson(validParamLesson, resolvedCourseId),
+        ]);
+
+        const existingLessonProgress = progressRes?.lessons?.find(
+          (l) => Number(l.id) === validParamLesson
+        );
+        const nextAttempt = (existingLessonProgress?.attempts?.length ?? 0) + 1;
+
+        setCourseId(courseRes.courseId);
+        setLessonId(validParamLesson);
+        setNextLessonId(lessonRes.nextLesson?.lessonId ?? null);
+        setQuestions(puzzlesRes);
+        setCourseInfo({
+          id: courseRes.courseId,
+          title: courseRes.title,
+          lessonTitle: lessonRes.title,
+          lessonIndex: lessonRes.order,
+          totalLessons: courseRes.totalLessons,
+          level: lessonRes.level,
+          streakDays: progressRes?.stats?.streakDays ?? 0,
+          attempt: nextAttempt,
+        });
+        return;
+      }
+
       const [courseRes, progressRes] = await Promise.all([
-        fetchCourse('react-fundamentals'),
-        fetchUserProgress('react-fundamentals').catch(() => null),
+        fetchCourse(resolvedCourseId),
+        fetchUserProgress(resolvedCourseId).catch(() => null),
       ]);
 
-      const parsed = paramLesson ? parseInt(paramLesson, 10) : NaN;
-      const targetLessonId =
-        Number.isInteger(parsed) && parsed > 0
-          ? parsed
-          : progressRes?.currentLessonId || 1;
-
+      const targetLessonId = progressRes?.currentLessonId || 1;
       const [lessonRes, puzzlesRes] = await Promise.all([
         fetchLessonDetail(targetLessonId),
-        fetchPuzzlesByLesson(targetLessonId, 'react-fundamentals'),
+        fetchPuzzlesByLesson(targetLessonId, resolvedCourseId),
       ]);
 
       const existingLessonProgress = progressRes?.lessons?.find((l) => Number(l.id) === targetLessonId);
       const nextAttempt = (existingLessonProgress?.attempts?.length ?? 0) + 1;
 
+      setCourseId(courseRes.courseId);
       setLessonId(targetLessonId);
+      setNextLessonId(lessonRes.nextLesson?.lessonId ?? null);
       setQuestions(puzzlesRes);
       setCourseInfo({
         id: courseRes.courseId,
@@ -73,7 +154,7 @@ export function CodePuzzle() {
     } finally {
       setLoading(false);
     }
-  }, [paramLesson]);
+  }, [paramCourse, validParamLesson]);
 
   useEffect(() => {
     loadPuzzleData();
@@ -85,21 +166,39 @@ export function CodePuzzle() {
   const value = current ? answers[current.id] ?? '' : '';
 
   const submit = async () => {
-    if (submitting || total === 0) return;
+    if (submitting || total === 0 || !courseId) return;
     const hasAnswer = Object.values(answers).some((v) => v.trim().length > 0);
     if (!hasAnswer) {
       toast.error('Please enter at least one answer before submitting.');
       return;
     }
 
+    const signature = JSON.stringify({ courseId, lessonId, answers });
+    if (!idempotencyRef.current || idempotencyRef.current.signature !== signature) {
+      idempotencyRef.current = { signature, key: createIdempotencyKey() };
+    }
+
     setSubmitting(true);
     try {
-      const result = await submitPuzzleBatch(lessonId, answers, courseInfo?.id || 'react-fundamentals');
+      const result = await submitPuzzleBatch(
+        lessonId,
+        answers,
+        courseId,
+        idempotencyRef.current.key
+      );
+      idempotencyRef.current = null;
       const target = result.passed ? '/theory-dojo/result/complete' : '/theory-dojo/result/practice';
-      navigate(target, {
+      const nextParams = new URLSearchParams({
+        course: courseId,
+        lesson: String(lessonId),
+      });
+      if (result.attemptId) nextParams.set('attemptId', result.attemptId);
+
+      navigate(`${target}?${nextParams.toString()}`, {
         state: {
           result,
           lessonId,
+          nextLessonId,
           course: courseInfo,
         },
       });
@@ -132,27 +231,46 @@ export function CodePuzzle() {
     );
   }
 
+  const courseQuery = courseId ? `course=${encodeURIComponent(courseId)}&` : '';
+
   return (
     <div>
-      <BackLink to={`/theory-dojo?lesson=${lessonId}`} label="Back to lesson" />
+      <BackLink to={`/theory-dojo?${courseQuery}lesson=${lessonId}`} label="Back to lesson" />
       <div className="mt-5">
         <Breadcrumbs
           items={[
-            { label: 'Theory Dojo', to: `/theory-dojo?lesson=${lessonId}` },
-            { label: courseInfo?.title ?? 'Course', to: '/theory-dojo/progress' },
+            { label: 'Theory Dojo', to: `/theory-dojo?${courseQuery}lesson=${lessonId}` },
+            {
+              label: courseInfo?.title ?? 'Course',
+              to: courseId ? `/theory-dojo/progress?course=${encodeURIComponent(courseId)}` : '/theory-dojo/progress',
+            },
             { label: courseInfo?.lessonTitle ?? 'Lesson' },
           ]}
         />
       </div>
       <h1 className="mt-4 text-3xl font-bold tracking-tight md:text-[40px] md:leading-tight">Code Puzzle</h1>
-      <p className="mt-2 font-medium text-muted">
-        Attempt {courseInfo?.attempt ?? 1} · Question {total > 0 ? index + 1 : 0} of {total}
-      </p>
-      <p className="mt-3 text-muted">Answer all questions correctly to complete this lesson.</p>
+      <div className="mt-2 flex flex-wrap items-center gap-3 text-sm font-medium text-muted">
+        <span>
+          Attempt {courseInfo?.attempt ?? 1} · Question {total > 0 ? index + 1 : 0} of {total}
+        </span>
+        {current && (
+          <span className="rounded-full bg-primary-50 px-2.5 py-0.5 text-xs font-semibold text-primary">
+            +{current.xpReward ?? 25} XP for this puzzle · +50 XP lesson bonus on pass
+          </span>
+        )}
+      </div>
+      <p className="mt-3 text-muted">Answer all questions correctly to earn the lesson completion bonus (awarded once per puzzle and lesson).</p>
 
       {total === 0 || !current ? (
         <Panel className="mt-6 p-6 md:p-7">
-          <p className="text-sm text-muted">No puzzle questions available for this lesson yet.</p>
+          <p className="text-sm text-muted">
+            No puzzle questions are published for this lesson yet. You can mark the lesson complete after reading the notes or video.
+          </p>
+          <div className="mt-4">
+            <ButtonLink to={`/theory-dojo?${courseQuery}lesson=${lessonId}`} variant="secondary" size="sm">
+              Back to lesson
+            </ButtonLink>
+          </div>
         </Panel>
       ) : (
         <>
@@ -212,7 +330,14 @@ export function CodePuzzle() {
             </AnimatePresence>
 
             <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:items-center">
-              <MentorHelpButton />
+              <MentorHelpButton
+                context={{
+                  courseId,
+                  courseTitle: courseInfo?.title,
+                  lessonId,
+                  lessonTitle: courseInfo?.lessonTitle,
+                }}
+              />
               <div className="flex flex-1 flex-wrap items-center justify-end gap-3">
                 <AnimatePresence>
                   {value.trim() && (

@@ -17,9 +17,12 @@ interface LessonContentPanelProps {
   tab: LessonTab;
   onTabChange: (tab: LessonTab) => void;
   courseTitle?: string;
+  lessonId?: number;
   sections?: NoteSection[];
   keyTakeaway?: string;
   video?: VideoLessonData | null;
+  hasTranscript?: boolean;
+  onOpenTranscript?: () => void;
   learningOutcomes?: string[];
   nextLesson?: { title: string; meta: string; to?: string } | null;
   onVerifyCheckpoint?: (sec: number, answer: string) => Promise<{ isCorrect: boolean; explanation?: string }>;
@@ -29,9 +32,12 @@ export function LessonContentPanel({
   tab,
   onTabChange,
   courseTitle,
+  lessonId,
   sections,
   keyTakeaway,
   video,
+  hasTranscript,
+  onOpenTranscript,
   learningOutcomes,
   nextLesson,
   onVerifyCheckpoint,
@@ -94,7 +100,10 @@ export function LessonContentPanel({
             ) : (
               <VideoPanel
                 courseTitle={courseTitle}
+                lessonId={lessonId}
                 video={video}
+                hasTranscript={hasTranscript}
+                onOpenTranscript={onOpenTranscript}
                 learningOutcomes={learningOutcomes}
                 nextLesson={nextLesson}
                 onVerifyCheckpoint={onVerifyCheckpoint}

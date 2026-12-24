@@ -38,6 +38,13 @@ export function getAccessTokenSubject(): string | null {
   return typeof subject === 'string' ? subject : null;
 }
 
+export function getAccessTokenClaims(): Record<string, unknown> | null {
+  const token = getAccessToken();
+  if (!token) return null;
+  const claims = readClaims(token);
+  return claims && typeof claims === 'object' ? (claims as Record<string, unknown>) : null;
+}
+
 export function clearAccessToken(): void {
   if (typeof window === 'undefined') return;
   for (const storage of ['sessionStorage', 'localStorage'] as const) {
