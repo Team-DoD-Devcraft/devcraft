@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowUpRightIcon,
@@ -11,13 +11,33 @@ import {
 import { toast } from 'sonner';
 import { BlogCategory, blogCategories } from '../data/blogs';
 import { BlogSectionNav } from '../components/BlogSectionNav';
-import { listBlogArticles, listSavedBlogIds, setBlogSaved } from '../services/blogService';
+import { listSavedBlogIds, mapApiBlogToArticle, setBlogSaved } from '../services/blogService';
+import { BlogPagination, fetchBookmarkedBlogs } from '../services/blogApi';
 
 export function BlogSavedPage() {
-  const [articles] = useState(listBlogArticles);
+  const [articles, setArticles] = useState<ReturnType<typeof mapApiBlogToArticle>[]>([]);
   const [savedIds, setSavedIds] = useState(listSavedBlogIds);
+  const [authError, setAuthError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState<BlogPagination | null>(null);
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<'All Articles' | BlogCategory>('All Articles');
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setAuthError('');
+    void fetchBookmarkedBlogs(undefined, page, 20, controller.signal)
+      .then((result) => {
+        setArticles(result.data.map(mapApiBlogToArticle));
+        setPagination(result.pagination);
+      })
+      .catch((error: unknown) => {
+        if (error instanceof Error && error.name === 'AbortError') return;
+        setAuthError(error instanceof Error ? error.message : 'Could not load saved blogs.');
+      });
+    return () => controller.abort();
+  }, [page, retry]);
 
   const savedArticles = useMemo(() => {
     const search = query.trim().toLowerCase();
@@ -32,7 +52,7 @@ export function BlogSavedPage() {
   const removeSavedArticle = (id: string, title: string) => {
     const nextSavedIds = setBlogSaved(id, false);
     setSavedIds(nextSavedIds);
-    toast.success(`Removed “${title}” from saved articles`);
+    toast.success(`Removed “${title}” from this browser's reading list`);
   };
 
   return (
@@ -62,7 +82,14 @@ export function BlogSavedPage() {
         </div>
       </section>
 
-      {savedArticles.length ? (
+      {authError ? (
+        <div role="alert" className="rounded-2xl border border-brand/20 bg-white px-6 py-10 text-center">
+          <BookmarkIcon className="mx-auto h-9 w-9 text-brand" />
+          <h2 className="mt-3 text-base font-bold text-ink-900">Account bookmarks need Central Auth</h2>
+          <p className="mt-2 text-sm text-muted">{authError} {savedIds.length > 0 && `${savedIds.length} locally saved blog ID${savedIds.length === 1 ? '' : 's'} remain stored in this browser.`}</p>
+          <button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-4 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-hover">Try again</button>
+        </div>
+      ) : savedArticles.length ? (
         <section aria-label="Saved articles" className="grid gap-4 md:grid-cols-2">
           {savedArticles.map((article) => (
             <article key={article.id} className="flex flex-col justify-between gap-5 rounded-2xl border border-line bg-white p-5 shadow-sm transition hover:shadow-md sm:p-6">
@@ -79,7 +106,7 @@ export function BlogSavedPage() {
                   <span>{article.author}</span>
                   <span>{article.publishedAt}</span>
                   <span className="inline-flex items-center gap-1"><Clock3Icon className="h-3.5 w-3.5" /> {article.readMinutes} min</span>
-                  <span className="inline-flex items-center gap-1"><EyeIcon className="h-3.5 w-3.5" /> {article.reads.toLocaleString()} reads</span>
+                  <span className="inline-flex items-center gap-1"><EyeIcon className="h-3.5 w-3.5" /> Reads not tracked</span>
                 </div>
               </div>
               <div className="flex items-center justify-between border-t border-line pt-4">
@@ -101,6 +128,11 @@ export function BlogSavedPage() {
           )}
         </div>
       )}
+      {!authError && pagination && pagination.pages > 1 && <nav aria-label="Saved blog pages" className="mt-5 flex items-center justify-center gap-3">
+        <button type="button" disabled={page <= 1} onClick={() => setPage((value) => value - 1)} className="rounded-xl border border-line bg-white px-4 py-2 text-sm font-semibold text-ink-700 disabled:opacity-50">Previous</button>
+        <span className="text-sm text-muted">Page {pagination.page} of {pagination.pages}</span>
+        <button type="button" disabled={page >= pagination.pages} onClick={() => setPage((value) => value + 1)} className="rounded-xl border border-line bg-white px-4 py-2 text-sm font-semibold text-ink-700 disabled:opacity-50">Next</button>
+      </nav>}
     </div>
   );
 }

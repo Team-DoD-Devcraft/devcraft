@@ -1,4 +1,4 @@
-import { BlogArticle, blogArticles } from '../data/blogs';
+import { BlogArticle } from '../data/blogs';
 import { blogCategories } from '../data/blogs';
 import {
   ApiBlog,
@@ -9,7 +9,6 @@ import {
   fetchPublishedBlogs,
 } from './blogApi';
 
-const ARTICLES_KEY = 'devcraft-user-blog-articles';
 const SAVED_BLOGS_KEY = 'devcraft-saved-blogs';
 const articleAccents = [
   'from-blue-500/25 via-cyan-400/15 to-violet-500/25',
@@ -117,33 +116,4 @@ export function setBlogSaved(id: string, saved: boolean): string[] {
     // The current frontend can still update in memory when browser storage is unavailable.
   }
   return next;
-}
-
-export function listBlogArticles(): BlogArticle[] {
-  const authoredArticles = readList<BlogArticle>(ARTICLES_KEY);
-  return [...authoredArticles.filter((article) => article.status !== 'draft'), ...blogArticles];
-}
-
-export function listAuthoredBlogArticles(username: string): BlogArticle[] {
-  return readList<BlogArticle>(ARTICLES_KEY).filter((article) => article.ownerUsername === username);
-}
-
-export function findBlogArticle(slug: string): BlogArticle | undefined {
-  return [...readList<BlogArticle>(ARTICLES_KEY), ...blogArticles].find((article) => article.slug === slug);
-}
-
-export function publishBlogArticle(article: BlogArticle): void {
-  const current = readList<BlogArticle>(ARTICLES_KEY).filter((item) => item.id !== article.id);
-  current.unshift({ ...article, status: 'published' });
-  window.localStorage.setItem(ARTICLES_KEY, JSON.stringify(current));
-}
-
-export function deleteAuthoredBlogArticle(id: string, ownerUsername: string): boolean {
-  const current = readList<BlogArticle>(ARTICLES_KEY);
-  if (!current.some((article) => article.id === id && article.ownerUsername === ownerUsername)) return false;
-  window.localStorage.setItem(
-    ARTICLES_KEY,
-    JSON.stringify(current.filter((article) => article.id !== id)),
-  );
-  return true;
 }
