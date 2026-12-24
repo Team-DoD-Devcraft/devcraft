@@ -1,0 +1,10 @@
+# Designated frontend maintainers for independent PR review.
+# Avoid assigning a whole team if the PR author belongs to that same team.
+* @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+
+/.github/ @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+/src/modules/theory-dojo/ @kaushalyawijesiri0-lang @Lokupathirage-Tihara
+/src/modules/guided-workspace/ @inusha-thathsara @kaushalyawijesiri0-lang
+/src/modules/arena-simulator/ @Anushka1official @kaushalyawijesiri0-lang
+/src/modules/blogs-community/ @Lokupathirage-Tihara @kaushalyawijesiri0-lang
+/src/modules/mentorship/ @Dinisuru-PWL @Lokupathirage-Tihara
