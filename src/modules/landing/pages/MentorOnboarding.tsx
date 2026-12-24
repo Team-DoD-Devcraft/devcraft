@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import { AuthLayout } from '../components/AuthLayout';
 import { getAccessToken } from '../../../utils/accessToken';
@@ -7,8 +7,8 @@ import { logout, roleHome } from '../../../utils/centralSession';
 
 const input = 'mt-1 w-full rounded-xl border border-line bg-white px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
 const button = 'rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-white disabled:opacity-50';
-async function api(path: string, body?: object) {
-  const response = await fetch('/api/auth/' + path, { method: body ? 'POST' : 'GET',
+async function api(path: string, body?: object, signal?: AbortSignal) {
+  const response = await fetch('/api/auth/' + path, { method: body ? 'POST' : 'GET', signal,
     headers: { 'Content-Type': 'application/json', 'X-DevCraft-Request': '1', Authorization: 'Bearer ' + getAccessToken() },
     ...(body ? { body: JSON.stringify(body) } : {}) });
   const data = await response.json().catch(() => ({}));
@@ -16,6 +16,20 @@ async function api(path: string, body?: object) {
   return data;
 }
 const messageOf = (e: unknown) => e instanceof Error ? e.message : 'Request failed.';
+function buildCvFilename(applicant: { _id: string; fullName?: string; email?: string }): string {
+  const base = (applicant.fullName || applicant.email || applicant._id)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  const idSuffix = applicant._id.replace(/[^a-zA-Z0-9_-]/g, '').slice(-8);
+  if (!base && !idSuffix) return 'mentor-cv.pdf';
+  if (!base) return `mentor-${idSuffix}-cv.pdf`;
+  return idSuffix ? `${base}-${idSuffix}-cv.pdf` : `${base}-cv.pdf`;
+}
+function applicantLabel(applicant: { fullName: string; email: string }): string {
+  return `${applicant.fullName} (${applicant.email})`;
+}
 export function RoleRoute({ role }: { role: UserRole }) {
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
   return user.subject && user.role === role
@@ -67,12 +81,16 @@ export function MentorConfirmation() {
 export function MentorVerify() {
   const [email, setEmail] = useState(''), [code, setCode] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [cooldown, setCooldown] = useState(0);
+  const submittingRef = useRef(false);
   useEffect(() => { if (!cooldown) return; const timer = window.setTimeout(() => setCooldown(cooldown - 1), 1000); return () => window.clearTimeout(timer); }, [cooldown]);
   async function act(verify: boolean) {
+    if (submittingRef.current || done) return;
+    if (!verify && cooldown > 0) return;
+    submittingRef.current = true;
     setBusy(true); setError(''); setNotice('');
     try { const result = await api(verify ? 'mentor/verify' : 'mentor/resend', verify ? { email, code } : { email });
       if (verify) setDone(true); else { setCooldown(60); setNotice(result.message); }
-    } catch (e) { setError(messageOf(e)); } finally { setBusy(false); }
+    } catch (e) { setError(messageOf(e)); } finally { submittingRef.current = false; setBusy(false); }
   }
   return <AuthLayout mode="login" title={done ? 'Email verified' : 'Verify your mentor account'} subtitle={done ? 'Your mentor account is active.' : 'After approval, enter the six-digit code from your email. Codes expire after 10 minutes.'}>
     {done ? <Link to="/login" className={button}>Continue to login</Link> : <form className="space-y-4" onSubmit={e => { e.preventDefault(); void act(true); }}>
@@ -86,62 +104,258 @@ export function MentorVerify() {
 }
 function Workspace({ children, title }: { children: ReactNode; title: string }) {
   const navigate = useNavigate();
+  const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
   const [error, setError] = useState('');
+  useEffect(() => {
+    setError('');
+  }, [user.subject]);
   return <main className="min-h-screen bg-canvas p-4 text-ink sm:p-8"><div className="mx-auto max-w-5xl"><header className="mb-8 flex items-center justify-between gap-4"><h1 className="text-2xl font-bold">{title}</h1><button className={button} onClick={() => void logout().then(() => navigate('/login')).catch(e => setError(messageOf(e)))}>Sign out</button></header>{error && <p role="alert">{error}</p>}{children}</div></main>;
 }
 export function MentorHome() {
-  return <Workspace title="Mentor workspace">
-    <section className="rounded-2xl border border-line bg-white p-6">
-      <h2 className="text-xl font-semibold">Welcome, {getStoredUser().firstName}</h2>
-      <p className="mt-3">Your mentor account is approved and verified.</p>
-      <Link className="mt-4 inline-block text-brand underline" to="/mentorship">Open mentorship</Link>
+  const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
+  return <Workspace title="Mentor account">
+    <section className="rounded-2xl border border-line bg-white p-6 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="text-xl font-semibold">Welcome, {user.firstName || user.fullName || 'Mentor'}</h2>
+        <span className="rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 border border-emerald-200">
+          Approved &amp; Verified
+        </span>
+      </div>
+      {user.email && <p className="text-sm text-muted">Signed in as {user.email}</p>}
+      <p className="text-sm text-ink">
+        Your Central Auth mentor account is approved and email-verified.
+      </p>
+      <p className="text-sm text-muted">
+        Direct handoff to Mentor Hub is temporarily unavailable while mentorship service identity and profile ownership verification are being completed.
+      </p>
     </section>
   </Workspace>;
 }
 type Application = { _id: string; fullName: string; email: string; application: { status: string; firstName: string; lastName: string; professionalTitle: string; organization: string; qualifications: string; experience: number; expertise: string[]; biography: string; portfolio: string; submittedAt: string; reviewedAt?: string; reviewer?: string; rejectionReason?: string; delivery?: string } };
+function withSetItem(prev: Set<string>, id: string, add: boolean): Set<string> {
+  const next = new Set(prev);
+  if (add) next.add(id);
+  else next.delete(id);
+  return next;
+}
 export function MentorAdmin() {
+  const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
   const [status, setStatus] = useState('pending'), [search, setSearch] = useState(''), [query, setQuery] = useState(''), [page, setPage] = useState(0);
-  const [items, setItems] = useState<Application[]>([]), [total, setTotal] = useState(0), [selected, setSelected] = useState<Application | null>(null);
-  const [error, setError] = useState(''), [notice, setNotice] = useState(''), [reason, setReason] = useState(''), [busy, setBusy] = useState(false), [version, setVersion] = useState(0);
+  const [items, setItems] = useState<Application[]>([]), [total, setTotal] = useState(0), [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draftReasons, setDraftReasons] = useState<Record<string, string>>({});
+  const [error, setError] = useState(''), [notice, setNotice] = useState(''), [listLoading, setListLoading] = useState(false), [version, setVersion] = useState(0);
+  const [decidingIds, setDecidingIds] = useState<Set<string>>(() => new Set());
+  const [resendingIds, setResendingIds] = useState<Set<string>>(() => new Set());
+  const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+  const subjectEpochRef = useRef(0);
+  const listRequestIdRef = useRef(0);
+  const decidingRef = useRef<Set<string>>(new Set());
+  const resendingRef = useRef<Set<string>>(new Set());
+  const downloadingRef = useRef<Set<string>>(new Set());
+  const activeControllersRef = useRef<Set<AbortController>>(new Set());
+
+  const selected = items.find(item => item._id === selectedId) ?? null;
+  const currentReason = selected ? (draftReasons[selected._id] ?? '') : '';
+
   useEffect(() => {
-    let alive = true; setBusy(true); setError('');
-    void api(`admin/mentors?status=${status}&search=${encodeURIComponent(query)}&page=${page}`).then(data => { if (alive) { setItems(data.applications); setTotal(data.total); } }).catch(e => { if (alive) setError(messageOf(e)); }).finally(() => { if (alive) setBusy(false); });
-    return () => { alive = false; };
-  }, [status, query, page, version]);
-  async function decision(value: string) {
-    if (!selected) return; setBusy(true); setError(''); setNotice('');
-    try { const data = await api(`admin/mentors/${selected._id}/decision`, { decision: value, reason });
-      setNotice(data.delivery === 'failed' ? 'Approved, but email delivery failed. Use resend after checking mail configuration.' : value === 'approved' ? 'Application approved. Verification email sent.' : 'Application rejected.');
-      setSelected(null); setReason(''); setVersion(v => v + 1);
-    } catch (e) { setError(messageOf(e)); } finally { setBusy(false); }
+    const controllers = activeControllersRef.current;
+    const deciding = decidingRef.current;
+    const resending = resendingRef.current;
+    const downloading = downloadingRef.current;
+    return () => {
+      subjectEpochRef.current += 1;
+      listRequestIdRef.current += 1;
+      controllers.forEach(c => c.abort());
+      controllers.clear();
+      deciding.clear();
+      resending.clear();
+      downloading.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    subjectEpochRef.current += 1;
+    listRequestIdRef.current += 1;
+    activeControllersRef.current.forEach(c => c.abort());
+    activeControllersRef.current.clear();
+    decidingRef.current.clear();
+    resendingRef.current.clear();
+    downloadingRef.current.clear();
+    setItems([]);
+    setTotal(0);
+    setSelectedId(null);
+    setDraftReasons({});
+    setError('');
+    setNotice('');
+    setListLoading(false);
+    setDecidingIds(new Set());
+    setResendingIds(new Set());
+    setDownloadingIds(new Set());
+  }, [user.subject]);
+
+  useEffect(() => {
+    if (!user.subject) return;
+    const epoch = subjectEpochRef.current;
+    const requestId = ++listRequestIdRef.current;
+    const controller = new AbortController();
+    setListLoading(true);
+    void api(`admin/mentors?status=${status}&search=${encodeURIComponent(query)}&page=${page}`, undefined, controller.signal)
+      .then(data => {
+        if (epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
+        setItems(data.applications);
+        setTotal(data.total);
+      })
+      .catch(e => {
+        if (controller.signal.aborted || epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
+        setError(messageOf(e));
+      })
+      .finally(() => {
+        if (epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
+        setListLoading(false);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [user.subject, status, query, page, version]);
+
+  async function decision(value: 'approved' | 'rejected') {
+    const target = selected;
+    if (!target) return;
+    const targetId = target._id;
+    if (decidingRef.current.has(targetId) || resendingRef.current.has(targetId)) return;
+    const epoch = subjectEpochRef.current;
+    const reasonText = draftReasons[targetId] ?? '';
+    const label = applicantLabel(target);
+    decidingRef.current.add(targetId);
+    setDecidingIds(prev => withSetItem(prev, targetId, true));
+    setError('');
+    setNotice('');
+    try {
+      const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/decision`, { decision: value, reason: reasonText });
+      if (epoch !== subjectEpochRef.current) return;
+      if (value === 'approved') {
+        if (data.delivery === 'sent') {
+          setNotice(`Approved ${label}. Verification email sent.`);
+        } else {
+          const deliveryIssue = data.delivery === 'limited' ? 'was rate-limited' : 'failed';
+          setNotice(`Approved ${label}, but verification email delivery ${deliveryIssue}. Check mail configuration, then filter by "approved", select ${label}, and use "Resend verification email".`);
+        }
+      } else {
+        setNotice(`Rejected ${label}.`);
+      }
+      setDraftReasons(prev => {
+        if (!(targetId in prev)) return prev;
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      setSelectedId(current => (current === targetId ? null : current));
+      setVersion(v => v + 1);
+    } catch (e) {
+      if (epoch !== subjectEpochRef.current) return;
+      setError(`Could not update ${label}: ${messageOf(e)}`);
+    } finally {
+      if (epoch === subjectEpochRef.current) {
+        decidingRef.current.delete(targetId);
+        setDecidingIds(prev => withSetItem(prev, targetId, false));
+      }
+    }
   }
+
   async function download() {
-    if (!selected) return; setError('');
-    try { const response = await fetch(`/api/auth/admin/mentors/${selected._id}/cv`, { headers: { Authorization: 'Bearer ' + getAccessToken() } });
+    const target = selected;
+    if (!target) return;
+    const targetId = target._id;
+    if (downloadingRef.current.has(targetId)) return;
+    const epoch = subjectEpochRef.current;
+    const label = applicantLabel(target);
+    const controller = new AbortController();
+    activeControllersRef.current.add(controller);
+    downloadingRef.current.add(targetId);
+    setDownloadingIds(prev => withSetItem(prev, targetId, true));
+    setError('');
+    setNotice('');
+    try {
+      const token = getAccessToken();
+      if (!token) throw new Error('Authentication session expired. Please log in again.');
+      const response = await fetch(`/api/auth/admin/mentors/${encodeURIComponent(targetId)}/cv`, {
+        signal: controller.signal,
+        headers: { Authorization: 'Bearer ' + token },
+      });
       if (!response.ok) throw new Error('CV download failed.');
-      const url = URL.createObjectURL(await response.blob()), a = document.createElement('a'); a.href = url; a.download = 'mentor-cv.pdf'; a.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e) { setError(messageOf(e)); }
+      const blob = await response.blob();
+      if (controller.signal.aborted || epoch !== subjectEpochRef.current) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = buildCvFilename(target);
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      if (controller.signal.aborted || epoch !== subjectEpochRef.current) return;
+      setError(`Could not download CV for ${label}: ${messageOf(e)}`);
+    } finally {
+      activeControllersRef.current.delete(controller);
+      if (epoch === subjectEpochRef.current) {
+        downloadingRef.current.delete(targetId);
+        setDownloadingIds(prev => withSetItem(prev, targetId, false));
+      }
+    }
   }
+
   async function resend() {
-    if (!selected) return; setBusy(true); setError('');
-    try { await api(`admin/mentors/${selected._id}/resend`, {}); setNotice('Verification email sent.'); setVersion(v => v + 1); } catch (e) { setError(messageOf(e)); } finally { setBusy(false); }
+    const target = selected;
+    if (!target) return;
+    const targetId = target._id;
+    if (resendingRef.current.has(targetId) || decidingRef.current.has(targetId)) return;
+    const epoch = subjectEpochRef.current;
+    const label = applicantLabel(target);
+    resendingRef.current.add(targetId);
+    setResendingIds(prev => withSetItem(prev, targetId, true));
+    setError('');
+    setNotice('');
+    try {
+      const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/resend`, {});
+      if (epoch !== subjectEpochRef.current) return;
+      if (data?.delivery !== 'sent') {
+        const deliveryIssue = data?.delivery === 'limited' ? 'was rate-limited' : 'failed';
+        setError(`Could not resend verification email to ${label}: email delivery ${deliveryIssue}.`);
+        return;
+      }
+      setNotice(`Verification email resent to ${label}.`);
+      setVersion(v => v + 1);
+    } catch (e) {
+      if (epoch !== subjectEpochRef.current) return;
+      setError(`Could not resend verification email to ${label}: ${messageOf(e)}`);
+    } finally {
+      if (epoch === subjectEpochRef.current) {
+        resendingRef.current.delete(targetId);
+        setResendingIds(prev => withSetItem(prev, targetId, false));
+      }
+    }
   }
+
+  const isSelectedDeciding = selected ? decidingIds.has(selected._id) : false;
+  const isSelectedResending = selected ? resendingIds.has(selected._id) : false;
+  const isSelectedDownloading = selected ? downloadingIds.has(selected._id) : false;
+  const isSelectedMutating = isSelectedDeciding || isSelectedResending;
+
   return <Workspace title="Mentor application review">
-    <form className="mb-6 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); setPage(0); setQuery(search); setSelected(null); }}>
+    <form className="mb-6 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); setError(''); setNotice(''); setPage(0); setQuery(search); setSelectedId(null); }}>
       <label className="flex-1">Search applicants<input className={input} value={search} onChange={e => setSearch(e.target.value)} maxLength={120} /></label>
-      <label>Status<select className={input} value={status} onChange={e => { setStatus(e.target.value); setPage(0); setSelected(null); }}><option value="">All</option>{['pending', 'approved', 'rejected', 'active'].map(s => <option key={s}>{s}</option>)}</select></label><button className={button}>Search</button>
+      <label>Status<select className={input} value={status} onChange={e => { setError(''); setNotice(''); setStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['pending', 'approved', 'rejected', 'active'].map(s => <option key={s}>{s}</option>)}</select></label><button className={button}>Search</button>
     </form>
     {error && <p role="alert" className="mb-4 text-red-700">{error}</p>}{notice && <p role="status" className="mb-4">{notice}</p>}
-    {busy && <p role="status">Loading…</p>}
+    {listLoading && <p role="status">Loading…</p>}
     <div className="grid gap-5 md:grid-cols-2"><section aria-label="Applications" className="space-y-3"><p className="text-sm text-muted">{total} applications</p>
-      {!busy && !items.length && <p>No matching applications.</p>}
-      {items.map(item => <button key={item._id} className="block w-full rounded-xl border border-line bg-white p-4 text-left hover:border-brand" onClick={() => { setSelected(item); setReason(''); }}><strong>{item.fullName}</strong><span className="block break-all text-sm">{item.email}</span><span className="text-sm text-brand">{item.application.status}</span></button>)}
-      <div className="flex gap-3"><button disabled={!page || busy} onClick={() => setPage(page - 1)}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 25 >= total || busy} onClick={() => setPage(page + 1)}>Next</button></div>
+      {!listLoading && !items.length && <p>No matching applications.</p>}
+      {items.map(item => <button key={item._id} className="block w-full rounded-xl border border-line bg-white p-4 text-left hover:border-brand" onClick={() => setSelectedId(item._id)}><strong>{item.fullName}</strong><span className="block break-all text-sm">{item.email}</span><span className="text-sm text-brand">{item.application.status}</span></button>)}
+      <div className="flex gap-3"><button disabled={!page || listLoading} onClick={() => { setError(''); setNotice(''); setPage(page - 1); }}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 25 >= total || listLoading} onClick={() => { setError(''); setNotice(''); setPage(page + 1); }}>Next</button></div>
     </section>{selected && <section aria-label="Applicant details" className="space-y-4 rounded-xl border border-line bg-white p-5"><h2 className="text-xl font-semibold">{selected.fullName}</h2>
       <dl className="space-y-3 break-words">{Object.entries(selected.application).filter(([k]) => ['professionalTitle', 'organization', 'qualifications', 'experience', 'expertise', 'biography', 'portfolio', 'status', 'submittedAt', 'reviewedAt', 'reviewer', 'rejectionReason', 'delivery'].includes(k)).map(([k,v]) => <div key={k}><dt className="text-xs font-semibold text-muted">{k.replace(/([A-Z])/g, ' $1')}</dt><dd className="whitespace-pre-wrap">{Array.isArray(v) ? v.join(', ') : String(v)}</dd></div>)}</dl>
-      <button className="text-brand" onClick={() => void download()}>Download CV securely</button>
-      {selected.application.status === 'pending' && <div className="space-y-3"><label className="block">Rejection reason<textarea className={input} value={reason} onChange={e => setReason(e.target.value)} maxLength={2000} /></label><div className="flex gap-3"><button className={button} disabled={busy} onClick={() => void decision('approved')}>Approve application</button><button className="rounded-xl border border-red-300 p-3 text-red-700 disabled:opacity-50" disabled={busy || !reason.trim()} onClick={() => void decision('rejected')}>Reject application</button></div></div>}
-      {selected.application.status === 'approved' && <button className={button} disabled={busy} onClick={() => void resend()}>Resend verification email</button>}
+      <button className="text-brand disabled:opacity-50" disabled={isSelectedDownloading} onClick={() => void download()}>{isSelectedDownloading ? 'Downloading CV…' : 'Download CV securely'}</button>
+      {selected.application.status === 'pending' && <div className="space-y-3"><label className="block">Rejection reason<textarea className={input} value={currentReason} onChange={e => { const value = e.target.value; setDraftReasons(prev => ({ ...prev, [selected._id]: value })); }} maxLength={2000} /></label><div className="flex gap-3"><button className={button} disabled={isSelectedMutating} onClick={() => void decision('approved')}>{isSelectedDeciding ? 'Saving decision…' : 'Approve application'}</button><button className="rounded-xl border border-red-300 p-3 text-red-700 disabled:opacity-50" disabled={isSelectedMutating || !currentReason.trim()} onClick={() => void decision('rejected')}>{isSelectedDeciding ? 'Saving decision…' : 'Reject application'}</button></div></div>}
+      {selected.application.status === 'approved' && <button className={button} disabled={isSelectedMutating} onClick={() => void resend()}>{isSelectedResending ? 'Resending verification email…' : 'Resend verification email'}</button>}
     </section>}</div>
   </Workspace>;
 }

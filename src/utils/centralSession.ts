@@ -1,15 +1,28 @@
-import { clearStoredUser, saveStoredUser, type UserRole } from "./auth";
-import { getAccessToken, setAccessToken } from "./accessToken";
+import { clearStoredUser, getStoredUser, saveStoredUser, type UserRole } from "./auth";
+import { getAccessToken, getAccessTokenSubject, setAccessToken } from "./accessToken";
 
 let verifiedToken: string | null = null;
 let refreshTimer: number | undefined;
 export function authenticated() {
-  return !!verifiedToken && getAccessToken() === verifiedToken;
+  const subject = getAccessTokenSubject();
+  return (
+    !!verifiedToken &&
+    getAccessToken() === verifiedToken &&
+    !!subject &&
+    getStoredUser().subject === subject
+  );
 }
 export function roleHome(role?: UserRole) {
   if (role === "mentor") return "/mentor";
   if (role === "admin") return "/admin/central-auth/mentors";
   return role === "student" ? "/dashboard" : "/login";
+}
+export function resolvePostAuthRedirect(
+  destination: string,
+  role?: UserRole,
+): string {
+  if (role === "mentor") return roleHome("mentor");
+  return destination === "/dashboard" ? roleHome(role) : destination;
 }
 export function safeRedirect(value: string | null) {
   if (
@@ -45,21 +58,52 @@ async function request(action: string, body: object) {
     );
   return response;
 }
+let fallbackLock: Promise<void> = Promise.resolve();
 async function serialize(work: () => Promise<void>): Promise<void> {
-  await navigator.locks.request("devcraft-central-session", work);
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    await navigator.locks.request("devcraft-central-session", work);
+    return;
+  }
+  const run = fallbackLock.then(work, work);
+  fallbackLock = run.catch(() => undefined);
+  await run;
 }
+let sessionEpoch = 0;
 export function establish(
   action: "login" | "register" | "refresh",
   body: object = {},
 ) {
+  const epoch = action === "refresh" ? sessionEpoch : ++sessionEpoch;
   return serialize(async () => {
+    if (epoch !== sessionEpoch) {
+      throw new Error("Authentication request was superseded.");
+    }
     const response = await request(action, body);
-    const { accessToken, user } = await response.json();
-    const parts = user.fullName.split(/\s+/);
+    const payload = await response.json().catch(() => null);
+    if (epoch !== sessionEpoch) {
+      throw new Error("Authentication request was superseded.");
+    }
+    const accessToken =
+      payload && typeof payload.accessToken === "string"
+        ? payload.accessToken
+        : "";
+    const user = payload && typeof payload.user === "object" ? payload.user : null;
+    if (
+      !accessToken ||
+      !user ||
+      typeof user.subject !== "string" ||
+      !user.subject ||
+      typeof user.fullName !== "string" ||
+      !user.fullName.trim() ||
+      typeof user.email !== "string" ||
+      !user.email.includes("@")
+    ) {
+      throw new Error("Invalid authentication session response.");
+    }
+    const parts = user.fullName.trim().split(/\s+/);
     if (action !== "refresh")
       localStorage.setItem("devcraft_login", String(Date.now()));
     verifiedToken = accessToken;
-    setAccessToken(accessToken);
     saveStoredUser({
       subject: user.subject,
       fullName: user.fullName,
@@ -75,6 +119,15 @@ export function establish(
         .join("")
         .toUpperCase(),
     });
+    setAccessToken(accessToken);
+    if (
+      getAccessToken() !== accessToken ||
+      getAccessTokenSubject() !== user.subject
+    ) {
+      verifiedToken = null;
+      clearStoredUser();
+      throw new Error("Invalid or mismatched authentication token.");
+    }
     window.clearTimeout(refreshTimer);
     refreshTimer = window.setTimeout(() => {
       void restore();
@@ -83,16 +136,21 @@ export function establish(
 }
 let restoring: Promise<void> | undefined;
 export function restore() {
-  return (restoring ??= establish("refresh")
+  if (restoring) return restoring;
+  const epoch = sessionEpoch;
+  return (restoring = establish("refresh")
     .catch(() => {
-      verifiedToken = null;
-      clearStoredUser();
+      if (epoch === sessionEpoch) {
+        verifiedToken = null;
+        clearStoredUser();
+      }
     })
     .finally(() => {
       restoring = undefined;
     }));
 }
 export function logout() {
+  sessionEpoch += 1;
   if (!verifiedToken) clearStoredUser();
   return serialize(async () => {
     await request("logout", {});
@@ -107,6 +165,7 @@ window.addEventListener("storage", (event) => {
     void restore();
   }
   if (event.key === "devcraft_logout") {
+    sessionEpoch += 1;
     window.clearTimeout(refreshTimer);
     verifiedToken = null;
     clearStoredUser();

@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
 import { OAuthButtons } from "../components/OAuthButtons";
-import { establish, roleHome, safeRedirect } from "../../../utils/centralSession";
+import { establish, resolvePostAuthRedirect, safeRedirect } from "../../../utils/centralSession";
 
 import { getStoredUser } from "../../../utils/auth";
 
@@ -28,7 +28,7 @@ export function Login() {
     try {
       await establish("login", { email, password });
       const role = getStoredUser().role;
-      navigate(destination === "/dashboard" ? roleHome(role) : destination, { replace: true });
+      navigate(resolvePostAuthRedirect(destination, role), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed.");
     }
