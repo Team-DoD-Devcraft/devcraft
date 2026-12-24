@@ -1,13 +1,17 @@
 import { clearAccessToken, getAccessTokenSubject } from "./accessToken";
 
+export type UserRole = "student" | "mentor" | "admin";
+
 export interface DevCraftUser {
   subject?: string;
-  role?: "student" | "mentor" | "admin";
   firstName: string;
   fullName: string;
   initials: string;
   email: string;
   username: string;
+  role?: UserRole;
+  title?: string;
+  skills?: string[];
 }
 
 export const DEFAULT_USER: DevCraftUser = {
@@ -18,6 +22,11 @@ export const DEFAULT_USER: DevCraftUser = {
   username: "",
 };
 let profile: DevCraftUser = DEFAULT_USER;
+
+export function subscribeStoredUser(listener: () => void): () => void {
+  window.addEventListener("devcraft_user_changed", listener);
+  return () => window.removeEventListener("devcraft_user_changed", listener);
+}
 
 export function getStoredUser(): DevCraftUser {
   return profile.subject && profile.subject === getAccessTokenSubject()

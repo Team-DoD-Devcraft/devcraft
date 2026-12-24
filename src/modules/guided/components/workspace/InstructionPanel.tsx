@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ProjectStep } from '../../types/guided.types';
+import { RichText } from '../../../../components/ui/RichText';
 import {
   CheckCircle2,
   ChevronDown,
@@ -107,7 +108,7 @@ export const InstructionPanel: React.FC<InstructionPanelProps> = ({
           {currentStep.objectives.map((obj) => (
             <li key={obj.id} className="flex items-start gap-2.5 text-ink-700">
               <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" />
-              <span>{obj.text}</span>
+              <span><RichText text={obj.text} /></span>
             </li>
           ))}
         </ul>
@@ -119,7 +120,7 @@ export const InstructionPanel: React.FC<InstructionPanelProps> = ({
           Instructions
         </h3>
         {currentStep.instructionsMarkdown.map((para, i) => (
-          <p key={i}>{para}</p>
+          <p key={i}><RichText text={para} /></p>
         ))}
       </div>
 
@@ -169,7 +170,7 @@ export const InstructionPanel: React.FC<InstructionPanelProps> = ({
           </button>
           {activeHintLevel === 1 && (
             <div className="border-t border-line p-3 text-xs leading-relaxed text-ink-600 bg-white">
-              {currentStep.hints.level1}
+              <RichText text={currentStep.hints.level1} />
             </div>
           )}
         </div>
@@ -186,7 +187,7 @@ export const InstructionPanel: React.FC<InstructionPanelProps> = ({
           </button>
           {activeHintLevel === 2 && (
             <div className="border-t border-line p-3 text-xs leading-relaxed text-ink-600 bg-white">
-              {currentStep.hints.level2}
+              <RichText text={currentStep.hints.level2} />
             </div>
           )}
         </div>

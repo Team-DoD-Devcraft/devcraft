@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useNavigate } from 'react-router-dom';
 import { AuthLayout } from '../components/AuthLayout';
 import { getAccessToken } from '../../../utils/accessToken';
-import { getStoredUser } from '../../../utils/auth';
-import { logout } from '../../../utils/centralSession';
+import { getStoredUser, subscribeStoredUser, type UserRole } from '../../../utils/auth';
+import { logout, roleHome } from '../../../utils/centralSession';
 
 const input = 'mt-1 w-full rounded-xl border border-line bg-white px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
 const button = 'rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-white disabled:opacity-50';
@@ -16,9 +16,11 @@ async function api(path: string, body?: object) {
   return data;
 }
 const messageOf = (e: unknown) => e instanceof Error ? e.message : 'Request failed.';
-export function RoleRoute({ role }: { role: 'student' | 'mentor' | 'admin' }) {
-  const actual = getStoredUser().role;
-  return actual === role ? <Outlet /> : <Navigate replace to={actual === 'mentor' ? '/mentor' : actual === 'admin' ? '/admin/mentors' : '/dashboard'} />;
+export function RoleRoute({ role }: { role: UserRole }) {
+  const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
+  return user.subject && user.role === role
+    ? <Outlet key={user.subject} />
+    : <Navigate replace to={roleHome(user.role)} />;
 }
 function Field({ name, label, type = 'text', maxLength = 120 }: { name: string; label: string; type?: string; maxLength?: number }) {
   return <label className="block text-sm font-medium text-ink">{label}<input className={input} name={name} type={type} required maxLength={maxLength}
@@ -88,7 +90,13 @@ function Workspace({ children, title }: { children: ReactNode; title: string }) 
   return <main className="min-h-screen bg-canvas p-4 text-ink sm:p-8"><div className="mx-auto max-w-5xl"><header className="mb-8 flex items-center justify-between gap-4"><h1 className="text-2xl font-bold">{title}</h1><button className={button} onClick={() => void logout().then(() => navigate('/login')).catch(e => setError(messageOf(e)))}>Sign out</button></header>{error && <p role="alert">{error}</p>}{children}</div></main>;
 }
 export function MentorHome() {
-  return <Workspace title="Mentor workspace"><section className="rounded-2xl border border-line bg-white p-6"><h2 className="text-xl font-semibold">Welcome, {getStoredUser().firstName}</h2><p className="mt-3">Your mentor account is approved and verified. Mentor session tools will be available when the mentorship service is connected.</p></section></Workspace>;
+  return <Workspace title="Mentor workspace">
+    <section className="rounded-2xl border border-line bg-white p-6">
+      <h2 className="text-xl font-semibold">Welcome, {getStoredUser().firstName}</h2>
+      <p className="mt-3">Your mentor account is approved and verified.</p>
+      <Link className="mt-4 inline-block text-brand underline" to="/mentorship">Open mentorship</Link>
+    </section>
+  </Workspace>;
 }
 type Application = { _id: string; fullName: string; email: string; application: { status: string; firstName: string; lastName: string; professionalTitle: string; organization: string; qualifications: string; experience: number; expertise: string[]; biography: string; portfolio: string; submittedAt: string; reviewedAt?: string; reviewer?: string; rejectionReason?: string; delivery?: string } };
 export function MentorAdmin() {

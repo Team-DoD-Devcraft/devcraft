@@ -1,0 +1,12 @@
+name: Feature Request
+description: Propose a frontend enhancement or module improvement
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Summary
+      description: Describe the requested behavior and impacted module.
+    validations:
+      required: true

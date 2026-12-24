@@ -1,10 +1,15 @@
-﻿import { clearStoredUser, saveStoredUser } from "./auth";
+import { clearStoredUser, saveStoredUser, type UserRole } from "./auth";
 import { getAccessToken, setAccessToken } from "./accessToken";
 
 let verifiedToken: string | null = null;
 let refreshTimer: number | undefined;
 export function authenticated() {
   return !!verifiedToken && getAccessToken() === verifiedToken;
+}
+export function roleHome(role?: UserRole) {
+  if (role === "mentor") return "/mentor";
+  if (role === "admin") return "/admin/central-auth/mentors";
+  return role === "student" ? "/dashboard" : "/login";
 }
 export function safeRedirect(value: string | null) {
   if (
@@ -26,7 +31,7 @@ async function request(action: string, body: object) {
     headers: { "Content-Type": "application/json", "X-DevCraft-Request": "1" },
     body: JSON.stringify(body),
   });
-  if (response.status === 403) {
+  if (action === "login" && response.status === 403) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.status === "pending" ? "Your mentor application is pending administrator review." : data.status === "rejected" ? "Application rejected: " + (data.reason || "Contact the administrator.") : data.status === "approved" ? "Your application is approved. Verify your email before logging in." : "Access denied.");
   }
@@ -57,9 +62,11 @@ export function establish(
     setAccessToken(accessToken);
     saveStoredUser({
       subject: user.subject,
-      role: user.role,
       fullName: user.fullName,
       email: user.email,
+      role: user.role,
+      title: user.title,
+      skills: user.skills,
       firstName: parts[0],
       username: user.email.split("@")[0],
       initials: parts

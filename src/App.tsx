@@ -1,6 +1,15 @@
 import { MentorSignup, MentorConfirmation, MentorVerify, MentorHome, MentorAdmin, RoleRoute } from './modules/landing/pages/MentorOnboarding';
 import { AuthenticatedRoute } from './components/layout/AuthenticatedRoute';
-import { Landing, Login, Signup, ForgotPassword } from './modules/landing';
+import {
+  Landing,
+  Login,
+  Signup,
+  ForgotPassword,
+  AdminMentorApprovals,
+  MentorRegister,
+  MentorProfileSetup,
+  AuthCallback,
+} from './modules/landing';
 import React, { Suspense, lazy } from 'react';
 import { MentorshipRoutes } from './modules/mentorship/MentorshipRoutes';
 import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
@@ -50,19 +59,25 @@ export function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/auth/callback" element={<AuthCallback />} />
+          <Route path="/admin/mentors" element={<AdminMentorApprovals />} />
+          <Route path="/mentor/register" element={<MentorRegister />} />
+          <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
           <Route path="/mentor/signup" element={<MentorSignup />} />
           <Route path="/mentor/confirmation" element={<MentorConfirmation />} />
           <Route path="/mentor/verify" element={<MentorVerify />} />
           <Route element={<AuthenticatedRoute />}>
           <Route element={<RoleRoute role="mentor" />}><Route path="/mentor" element={<MentorHome />} /></Route>
-          <Route element={<RoleRoute role="admin" />}><Route path="/admin/mentors" element={<MentorAdmin />} /></Route>
-          <Route element={<RoleRoute role="student" />}>
+          <Route element={<RoleRoute role="admin" />}><Route path="/admin/central-auth/mentors" element={<MentorAdmin />} /></Route>
           <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
           <Route element={<AppShell />}>
-            {/* Dashboard / Launchpad */}
-
-            <Route path="/dashboard" element={<LaunchpadDashboard />} />
-            <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
+            <Route element={<RoleRoute role="student" />}>
+              <Route path="/dashboard" element={<LaunchpadDashboard />} />
+              <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/arena/*" element={<ArenaFeature />} />
+              <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
+              <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
+            </Route>
 
             {/* Feature 01: Guided Coding Workspace */}
             <Route
@@ -96,9 +111,6 @@ export function App() {
             />
 
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
-            <Route path="/arena/*" element={<ArenaFeature />} />
-            <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
-            <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community/*" element={<ComingSoon />} />
             <Route path="/mentorship/*" element={<MentorshipRoutes />} />
@@ -109,7 +121,6 @@ export function App() {
 
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Route>
           </Route>
           </Route>
           </Route>
