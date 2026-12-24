@@ -7,12 +7,43 @@ import { logout, roleHome } from '../../../utils/centralSession';
 
 const input = 'mt-1 w-full rounded-xl border border-line bg-white px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
 const button = 'rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-white disabled:opacity-50';
+const ADMIN_DECISION_TIMEOUT_MS = 15000;
+class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+async function readJsonSafely(response: Response, signal?: AbortSignal) {
+  if (signal?.aborted) throw new Error('Request timed out. Please try again.');
+  return new Promise<Record<string, unknown>>((resolve) => {
+    const onAbort = () => resolve({});
+    signal?.addEventListener('abort', onAbort, { once: true });
+    response.json().then(
+      (data) => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve((data && typeof data === 'object' ? data : {}) as Record<string, unknown>);
+      },
+      () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve({});
+      },
+    );
+  });
+}
 async function api(path: string, body?: object, signal?: AbortSignal) {
   const response = await fetch('/api/auth/' + path, { method: body ? 'POST' : 'GET', signal,
     headers: { 'Content-Type': 'application/json', 'X-DevCraft-Request': '1', Authorization: 'Bearer ' + getAccessToken() },
-    ...(body ? { body: JSON.stringify(body) } : {}) });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || (response.status === 409 ? 'An account already exists or this application was already reviewed.' : response.status === 429 ? 'Please wait before trying again. Email limits: one per minute, five per hour.' : 'Request failed. Please try again.'));
+    ...(body ? { body: JSON.stringify(body) } : {}) }).catch((err: unknown) => {
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new Error('Request timed out. Please try again.');
+    }
+    throw err;
+  });
+  const data = await readJsonSafely(response, signal);
+  if (signal?.aborted) throw new Error('Request timed out. Please try again.');
+  if (!response.ok) throw new ApiError((typeof data.error === 'string' && data.error) || (response.status === 409 ? 'An account already exists or this application was already reviewed.' : response.status === 429 ? 'Please wait before trying again. Email limits: one per minute, five per hour.' : 'Request failed. Please try again.'), response.status);
   return data;
 }
 const messageOf = (e: unknown) => e instanceof Error ? e.message : 'Request failed.';
@@ -89,7 +120,7 @@ export function MentorVerify() {
     submittingRef.current = true;
     setBusy(true); setError(''); setNotice('');
     try { const result = await api(verify ? 'mentor/verify' : 'mentor/resend', verify ? { email, code } : { email });
-      if (verify) setDone(true); else { setCooldown(60); setNotice(result.message); }
+      if (verify) setDone(true); else { setCooldown(60); setNotice(typeof result.message === 'string' ? result.message : ''); }
     } catch (e) { setError(messageOf(e)); } finally { submittingRef.current = false; setBusy(false); }
   }
   return <AuthLayout mode="login" title={done ? 'Email verified' : 'Verify your mentor account'} subtitle={done ? 'Your mentor account is active.' : 'After approval, enter the six-digit code from your email. Codes expire after 10 minutes.'}>
@@ -132,6 +163,8 @@ export function MentorHome() {
   </Workspace>;
 }
 type Application = { _id: string; fullName: string; email: string; application: { status: string; firstName: string; lastName: string; professionalTitle: string; organization: string; qualifications: string; experience: number; expertise: string[]; biography: string; portfolio: string; submittedAt: string; reviewedAt?: string; reviewer?: string; rejectionReason?: string; delivery?: string } };
+type ApplicantNotice = { text: string; persistent: boolean };
+type UncertainDecision = { label: string; email: string; attemptedDecision: 'approved' | 'rejected'; message: string; refreshing?: boolean };
 function withSetItem(prev: Set<string>, id: string, add: boolean): Set<string> {
   const next = new Set(prev);
   if (add) next.add(id);
@@ -143,10 +176,11 @@ export function MentorAdmin() {
   const [status, setStatus] = useState('pending'), [search, setSearch] = useState(''), [query, setQuery] = useState(''), [page, setPage] = useState(0);
   const [items, setItems] = useState<Application[]>([]), [total, setTotal] = useState(0), [selectedId, setSelectedId] = useState<string | null>(null);
   const [draftReasons, setDraftReasons] = useState<Record<string, string>>({});
-  const [listError, setListError] = useState(''), [actionError, setActionError] = useState(''), [notice, setNotice] = useState(''), [listLoading, setListLoading] = useState(false), [version, setVersion] = useState(0);
+  const [listError, setListError] = useState(''), [actionError, setActionError] = useState(''), [notices, setNotices] = useState<Record<string, ApplicantNotice>>({}), [listLoading, setListLoading] = useState(false), [version, setVersion] = useState(0);
   const [decidingIds, setDecidingIds] = useState<Set<string>>(() => new Set());
   const [resendingIds, setResendingIds] = useState<Set<string>>(() => new Set());
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+  const [uncertainDecisions, setUncertainDecisions] = useState<Record<string, UncertainDecision>>({});
   const subjectEpochRef = useRef(0);
   const listRequestIdRef = useRef(0);
   const decidingRef = useRef<Set<string>>(new Set());
@@ -156,6 +190,44 @@ export function MentorAdmin() {
 
   const selected = items.find(item => item._id === selectedId) ?? null;
   const currentReason = selected ? (draftReasons[selected._id] ?? '') : '';
+
+  function setApplicantNotice(id: string, text: string, persistent: boolean) {
+    setNotices(prev => ({ ...prev, [id]: { text, persistent } }));
+  }
+  function clearApplicantNotice(id: string) {
+    setNotices(prev => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+  function clearTransientApplicantNotice(id: string) {
+    setNotices(prev => {
+      if (!(id in prev) || prev[id].persistent) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
+  function clearTransientNotices() {
+    setNotices(prev => {
+      const entries = Object.entries(prev).filter(([, item]) => item.persistent);
+      if (entries.length === Object.keys(prev).length) return prev;
+      return Object.fromEntries(entries);
+    });
+  }
+  function setUncertainDecision(id: string, entry: UncertainDecision) {
+    setUncertainDecisions(prev => ({ ...prev, [id]: entry }));
+  }
+  function clearUncertainDecision(id: string) {
+    setUncertainDecisions(prev => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }
 
   useEffect(() => {
     const controllers = activeControllersRef.current;
@@ -187,11 +259,12 @@ export function MentorAdmin() {
     setDraftReasons({});
     setListError('');
     setActionError('');
-    setNotice('');
+    setNotices({});
     setListLoading(false);
     setDecidingIds(new Set());
     setResendingIds(new Set());
     setDownloadingIds(new Set());
+    setUncertainDecisions({});
   }, [user.subject]);
 
   useEffect(() => {
@@ -204,8 +277,8 @@ export function MentorAdmin() {
     void api(`admin/mentors?status=${status}&search=${encodeURIComponent(query)}&page=${page}`, undefined, controller.signal)
       .then(data => {
         if (epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
-        setItems(data.applications);
-        setTotal(data.total);
+        setItems(data.applications as Application[]);
+        setTotal(Number(data.total));
         setListError('');
       })
       .catch(e => {
@@ -221,43 +294,158 @@ export function MentorAdmin() {
     };
   }, [user.subject, status, query, page, version]);
 
+  function applyDecisionOutcome(targetId: string, label: string, value: 'approved' | 'rejected', delivery?: unknown) {
+    if (value === 'approved') {
+      if (delivery === 'sent') {
+        setApplicantNotice(targetId, `Approved ${label}. Verification email sent.`, false);
+      } else {
+        const deliveryIssue = delivery === 'limited' ? 'was rate-limited' : 'failed';
+        setApplicantNotice(targetId, `Approved ${label}, but verification email delivery ${deliveryIssue}. Check mail configuration, then filter by "approved", select ${label}, and use "Resend verification email".`, true);
+      }
+    } else {
+      setApplicantNotice(targetId, `Rejected ${label}.`, false);
+    }
+    setDraftReasons(prev => {
+      if (!(targetId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    setSelectedId(current => (current === targetId ? null : current));
+    setVersion(v => v + 1);
+  }
+
+  async function reconcileApplicantStatus(targetId: string, email: string, epoch: number): Promise<Application | null> {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
+    activeControllersRef.current.add(controller);
+    try {
+      const data = await api(
+        `admin/mentors?status=&search=${encodeURIComponent(email)}&page=0`,
+        undefined,
+        controller.signal,
+      );
+      if (epoch !== subjectEpochRef.current) return null;
+      const applications = Array.isArray(data.applications) ? (data.applications as Application[]) : [];
+      return applications.find(item => item._id === targetId) ?? null;
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timeoutId);
+      activeControllersRef.current.delete(controller);
+    }
+  }
+
+  async function refreshUncertainApplicant(targetId: string) {
+    const entry = uncertainDecisions[targetId];
+    if (!entry || entry.refreshing) return;
+    const epoch = subjectEpochRef.current;
+    setUncertainDecision(targetId, { ...entry, refreshing: true });
+    const reconciled = await reconcileApplicantStatus(targetId, entry.email, epoch);
+    if (epoch !== subjectEpochRef.current) return;
+    if (!reconciled) {
+      setUncertainDecision(targetId, { ...entry, refreshing: false });
+      return;
+    }
+    clearUncertainDecision(targetId);
+    const actualStatus = reconciled.application.status;
+    if (actualStatus === entry.attemptedDecision) {
+      applyDecisionOutcome(targetId, entry.label, entry.attemptedDecision, reconciled.application.delivery);
+      return;
+    }
+    if (actualStatus === 'pending') {
+      setActionError(`Status for ${entry.label} is confirmed pending. You may retry the decision.`);
+      setVersion(v => v + 1);
+      return;
+    }
+    if (actualStatus === 'active') {
+      clearApplicantNotice(targetId);
+      setApplicantNotice(targetId, `${entry.label} is already approved and verified.`, false);
+      setVersion(v => v + 1);
+      return;
+    }
+    setActionError(`Could not update ${entry.label}: Application was already ${actualStatus}.`);
+    setVersion(v => v + 1);
+  }
+
   async function decision(value: 'approved' | 'rejected') {
     const target = selected;
     if (!target) return;
     const targetId = target._id;
-    if (decidingRef.current.has(targetId) || resendingRef.current.has(targetId)) return;
+    if (decidingRef.current.has(targetId) || resendingRef.current.has(targetId) || targetId in uncertainDecisions) return;
     const epoch = subjectEpochRef.current;
     const reasonText = draftReasons[targetId] ?? '';
     const label = applicantLabel(target);
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
+    activeControllersRef.current.add(controller);
     decidingRef.current.add(targetId);
     setDecidingIds(prev => withSetItem(prev, targetId, true));
     setActionError('');
-    setNotice('');
+    clearTransientApplicantNotice(targetId);
     try {
-      const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/decision`, { decision: value, reason: reasonText });
+      const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/decision`, { decision: value, reason: reasonText }, controller.signal);
       if (epoch !== subjectEpochRef.current) return;
-      if (value === 'approved') {
-        if (data.delivery === 'sent') {
-          setNotice(`Approved ${label}. Verification email sent.`);
-        } else {
-          const deliveryIssue = data.delivery === 'limited' ? 'was rate-limited' : 'failed';
-          setNotice(`Approved ${label}, but verification email delivery ${deliveryIssue}. Check mail configuration, then filter by "approved", select ${label}, and use "Resend verification email".`);
-        }
-      } else {
-        setNotice(`Rejected ${label}.`);
-      }
-      setDraftReasons(prev => {
-        if (!(targetId in prev)) return prev;
-        const next = { ...prev };
-        delete next[targetId];
-        return next;
-      });
-      setSelectedId(current => (current === targetId ? null : current));
-      setVersion(v => v + 1);
+      clearUncertainDecision(targetId);
+      applyDecisionOutcome(targetId, label, value, data.delivery);
     } catch (e) {
       if (epoch !== subjectEpochRef.current) return;
+      if (controller.signal.aborted && !timedOut) return;
+      if (timedOut) {
+        const reconciled = await reconcileApplicantStatus(targetId, target.email, epoch);
+        if (epoch !== subjectEpochRef.current) return;
+        if (reconciled) {
+          if (reconciled.application.status === value) {
+            clearUncertainDecision(targetId);
+            applyDecisionOutcome(targetId, label, value, reconciled.application.delivery);
+            return;
+          }
+          if (reconciled.application.status === 'pending') {
+            setUncertainDecision(targetId, {
+              label,
+              email: target.email,
+              attemptedDecision: value,
+              message: `Decision request for ${label} timed out. The backend still reports pending, but the original request may still be in progress. Refresh application status before retrying.`,
+            });
+            setVersion(v => v + 1);
+            return;
+          }
+          clearUncertainDecision(targetId);
+          setActionError(`Could not update ${label}: Application was already ${reconciled.application.status}.`);
+          setVersion(v => v + 1);
+          return;
+        }
+        setUncertainDecision(targetId, {
+          label,
+          email: target.email,
+          attemptedDecision: value,
+          message: `Decision request for ${label} timed out and the current status could not be confirmed. Refresh application status before trying again.`,
+        });
+        return;
+      }
+      if (e instanceof ApiError && e.status === 409) {
+        const reconciled = await reconcileApplicantStatus(targetId, target.email, epoch);
+        if (epoch !== subjectEpochRef.current) return;
+        if (reconciled) {
+          clearUncertainDecision(targetId);
+          if (reconciled.application.status === 'active') {
+            clearApplicantNotice(targetId);
+          }
+          setActionError(`Could not update ${label}: Application is already ${reconciled.application.status}.`);
+          setVersion(v => v + 1);
+          return;
+        }
+      }
       setActionError(`Could not update ${label}: ${messageOf(e)}`);
     } finally {
+      window.clearTimeout(timeoutId);
+      activeControllersRef.current.delete(controller);
       if (epoch === subjectEpochRef.current) {
         decidingRef.current.delete(targetId);
         setDecidingIds(prev => withSetItem(prev, targetId, false));
@@ -277,7 +465,6 @@ export function MentorAdmin() {
     downloadingRef.current.add(targetId);
     setDownloadingIds(prev => withSetItem(prev, targetId, true));
     setActionError('');
-    setNotice('');
     try {
       const token = getAccessToken();
       if (!token) throw new Error('Authentication session expired. Please log in again.');
@@ -316,7 +503,7 @@ export function MentorAdmin() {
     resendingRef.current.add(targetId);
     setResendingIds(prev => withSetItem(prev, targetId, true));
     setActionError('');
-    setNotice('');
+    clearTransientApplicantNotice(targetId);
     try {
       const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/resend`, {});
       if (epoch !== subjectEpochRef.current) return;
@@ -325,7 +512,7 @@ export function MentorAdmin() {
         setActionError(`Could not resend verification email to ${label}: email delivery ${deliveryIssue}.`);
         return;
       }
-      setNotice(`Verification email resent to ${label}.`);
+      setApplicantNotice(targetId, `Verification email resent to ${label}.`, false);
       setVersion(v => v + 1);
     } catch (e) {
       if (epoch !== subjectEpochRef.current) return;
@@ -341,25 +528,27 @@ export function MentorAdmin() {
   const isSelectedDeciding = selected ? decidingIds.has(selected._id) : false;
   const isSelectedResending = selected ? resendingIds.has(selected._id) : false;
   const isSelectedDownloading = selected ? downloadingIds.has(selected._id) : false;
+  const isSelectedUncertain = selected ? selected._id in uncertainDecisions : false;
   const isSelectedMutating = isSelectedDeciding || isSelectedResending;
 
   return <Workspace title="Mentor application review">
-    <form className="mb-6 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); setListError(''); setNotice(''); setPage(0); setQuery(search); setSelectedId(null); }}>
+    <form className="mb-6 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); clearTransientNotices(); setPage(0); setQuery(search); setSelectedId(null); setVersion(v => v + 1); }}>
       <label className="flex-1">Search applicants<input className={input} value={search} onChange={e => setSearch(e.target.value)} maxLength={120} /></label>
-      <label>Status<select className={input} value={status} onChange={e => { setListError(''); setNotice(''); setStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['pending', 'approved', 'rejected', 'active'].map(s => <option key={s}>{s}</option>)}</select></label><button className={button}>Search</button>
+      <label>Status<select className={input} value={status} onChange={e => { setListError(''); clearTransientNotices(); setStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['pending', 'approved', 'rejected', 'active'].map(s => <option key={s}>{s}</option>)}</select></label><button className={button}>Search</button>
     </form>
     {listError && <p role="alert" className="mb-4 text-red-700">{listError}</p>}
     {actionError && <p role="alert" className="mb-4 text-red-700">{actionError}</p>}
-    {notice && <p role="status" className="mb-4">{notice}</p>}
+    {Object.entries(uncertainDecisions).map(([id, entry]) => <div key={id} role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-amber-900"><span>{entry.message}</span><button type="button" disabled={entry.refreshing} className="rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 disabled:opacity-50" onClick={() => void refreshUncertainApplicant(id)}>{entry.refreshing ? 'Refreshing status…' : 'Refresh application status'}</button></div>)}
+    {Object.entries(notices).map(([id, item]) => <p key={id} role="status" className="mb-2">{item.text}</p>)}
     {listLoading && <p role="status">Loading…</p>}
     <div className="grid gap-5 md:grid-cols-2"><section aria-label="Applications" className="space-y-3"><p className="text-sm text-muted">{total} applications</p>
       {!listLoading && !items.length && <p>No matching applications.</p>}
       {items.map(item => <button key={item._id} className="block w-full rounded-xl border border-line bg-white p-4 text-left hover:border-brand" onClick={() => setSelectedId(item._id)}><strong>{item.fullName}</strong><span className="block break-all text-sm">{item.email}</span><span className="text-sm text-brand">{item.application.status}</span></button>)}
-      <div className="flex gap-3"><button disabled={!page || listLoading} onClick={() => { setListError(''); setNotice(''); setPage(page - 1); }}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 25 >= total || listLoading} onClick={() => { setListError(''); setNotice(''); setPage(page + 1); }}>Next</button></div>
+      <div className="flex gap-3"><button disabled={!page || listLoading} onClick={() => { setListError(''); clearTransientNotices(); setPage(page - 1); }}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 25 >= total || listLoading} onClick={() => { setListError(''); clearTransientNotices(); setPage(page + 1); }}>Next</button></div>
     </section>{selected && <section aria-label="Applicant details" className="space-y-4 rounded-xl border border-line bg-white p-5"><h2 className="text-xl font-semibold">{selected.fullName}</h2>
       <dl className="space-y-3 break-words">{Object.entries(selected.application).filter(([k]) => ['professionalTitle', 'organization', 'qualifications', 'experience', 'expertise', 'biography', 'portfolio', 'status', 'submittedAt', 'reviewedAt', 'reviewer', 'rejectionReason', 'delivery'].includes(k)).map(([k,v]) => <div key={k}><dt className="text-xs font-semibold text-muted">{k.replace(/([A-Z])/g, ' $1')}</dt><dd className="whitespace-pre-wrap">{Array.isArray(v) ? v.join(', ') : String(v)}</dd></div>)}</dl>
       <button className="text-brand disabled:opacity-50" disabled={isSelectedDownloading} onClick={() => void download()}>{isSelectedDownloading ? 'Downloading CV…' : 'Download CV securely'}</button>
-      {selected.application.status === 'pending' && <div className="space-y-3"><label className="block">Rejection reason<textarea className={input} value={currentReason} onChange={e => { const value = e.target.value; setDraftReasons(prev => ({ ...prev, [selected._id]: value })); }} maxLength={2000} /></label><div className="flex gap-3"><button className={button} disabled={isSelectedMutating} onClick={() => void decision('approved')}>{isSelectedDeciding ? 'Saving decision…' : 'Approve application'}</button><button className="rounded-xl border border-red-300 p-3 text-red-700 disabled:opacity-50" disabled={isSelectedMutating || !currentReason.trim()} onClick={() => void decision('rejected')}>{isSelectedDeciding ? 'Saving decision…' : 'Reject application'}</button></div></div>}
+      {selected.application.status === 'pending' && <div className="space-y-3"><label className="block">Rejection reason<textarea className={input} value={currentReason} onChange={e => { const value = e.target.value; setDraftReasons(prev => ({ ...prev, [selected._id]: value })); }} maxLength={2000} /></label><div className="flex gap-3"><button className={button} disabled={isSelectedMutating || isSelectedUncertain} onClick={() => void decision('approved')}>{isSelectedDeciding ? 'Saving decision…' : 'Approve application'}</button><button className="rounded-xl border border-red-300 p-3 text-red-700 disabled:opacity-50" disabled={isSelectedMutating || isSelectedUncertain || !currentReason.trim()} onClick={() => void decision('rejected')}>{isSelectedDeciding ? 'Saving decision…' : 'Reject application'}</button></div></div>}
       {selected.application.status === 'approved' && <button className={button} disabled={isSelectedMutating} onClick={() => void resend()}>{isSelectedResending ? 'Resending verification email…' : 'Resend verification email'}</button>}
     </section>}</div>
   </Workspace>;

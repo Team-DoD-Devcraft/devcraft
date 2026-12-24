@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthenticatedRoute } from '../../../components/layout/AuthenticatedRoute';
 import { clearStoredUser, getStoredUser, saveStoredUser } from '../../../utils/auth';
-import { setAccessToken } from '../../../utils/accessToken';
+import { getAccessToken, setAccessToken } from '../../../utils/accessToken';
 import { authenticated, establish, logout, resolvePostAuthRedirect, restore } from '../../../utils/centralSession';
 import { AuthCallback } from '../pages/AuthCallback';
 import { Login } from '../pages/Login';
@@ -787,12 +787,15 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string) => {
-        if (url.startsWith('/api/auth/admin/mentors?')) {
+        if (url.startsWith('/api/auth/admin/mentors?status=pending')) {
           listCalls += 1;
           if (listCalls === 2) {
             return Promise.resolve(Response.json({ error: 'Temporary list failure' }, { status: 503 }));
           }
           return Promise.resolve(Response.json({ applications: [appA], total: 1 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&')) {
+          return Promise.resolve(Response.json({ applications: [], total: 0 }));
         }
         if (url === '/api/auth/admin/mentors/app-a/decision') {
           return Promise.resolve(Response.json({ error: 'Decision conflict' }, { status: 409 }));
@@ -826,10 +829,11 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(screen.getByText(/Could not update Alice Applicant/i)).toBeTruthy();
   });
 
-  it('preserves renewal after failed logout, login, and register, and stops renewal after successful logout', async () => {
+  it('recovers scheduled renewal after failed logout, login, and register when an in-flight refresh was superseded', async () => {
     vi.useFakeTimers();
     const token = createJwt('student-renew');
     let refreshCalls = 0;
+    let pendingRefresh: ReturnType<typeof deferred<Response>> | null = null;
     let logoutShouldFail = true;
 
     vi.stubGlobal(
@@ -856,6 +860,11 @@ describe('Central Auth mentor onboarding & security regressions', () => {
         }
         if (url === '/api/auth/refresh') {
           refreshCalls += 1;
+          if (pendingRefresh) {
+            const d = pendingRefresh;
+            pendingRefresh = null;
+            return d.promise;
+          }
           return Promise.resolve(
             Response.json({
               accessToken: token,
@@ -869,26 +878,59 @@ describe('Central Auth mentor onboarding & security regressions', () => {
 
     await establish('login', { email: 'renew@example.com', password: 'password1234' });
 
-    // Failed logout retains session and restores renewal timer
-    await expect(logout()).rejects.toThrow();
+    // 1. Failed logout while scheduled refresh is pending
+    pendingRefresh = deferred<Response>();
+    const refresh1 = pendingRefresh;
     await vi.advanceTimersByTimeAsync(240000);
     expect(refreshCalls).toBe(1);
-
-    // Failed login retains session and restores renewal timer
-    await expect(establish('login', { email: 'bad@example.com', password: 'wrong' })).rejects.toThrow();
+    const failedLogout = logout();
+    refresh1.resolve(
+      Response.json({
+        accessToken: token,
+        user: { subject: 'student-renew', fullName: 'Renew User', email: 'renew@example.com', role: 'student' },
+      }),
+    );
+    await expect(failedLogout).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(240000);
     expect(refreshCalls).toBe(2);
 
-    // Failed register retains session and restores renewal timer
-    await expect(establish('register', { email: 'dup@example.com', password: 'password1234', fullName: 'Dup' })).rejects.toThrow();
+    // 2. Failed login while scheduled refresh is pending
+    pendingRefresh = deferred<Response>();
+    const refresh2 = pendingRefresh;
     await vi.advanceTimersByTimeAsync(240000);
     expect(refreshCalls).toBe(3);
+    const failedLogin = establish('login', { email: 'bad@example.com', password: 'wrong' });
+    refresh2.resolve(
+      Response.json({
+        accessToken: token,
+        user: { subject: 'student-renew', fullName: 'Renew User', email: 'renew@example.com', role: 'student' },
+      }),
+    );
+    await expect(failedLogin).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(4);
+
+    // 3. Failed register while scheduled refresh is pending
+    pendingRefresh = deferred<Response>();
+    const refresh3 = pendingRefresh;
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(5);
+    const failedRegister = establish('register', { email: 'dup@example.com', password: 'password1234', fullName: 'Dup' });
+    refresh3.resolve(
+      Response.json({
+        accessToken: token,
+        user: { subject: 'student-renew', fullName: 'Renew User', email: 'renew@example.com', role: 'student' },
+      }),
+    );
+    await expect(failedRegister).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(6);
 
     // Successful logout clears session and does NOT restore renewal timer
     logoutShouldFail = false;
     await logout();
     await vi.advanceTimersByTimeAsync(240000);
-    expect(refreshCalls).toBe(3);
+    expect(refreshCalls).toBe(6);
   });
 
   it('schedules renewal according to the retained nearly-expired token lifetime', async () => {
@@ -933,5 +975,669 @@ describe('Central Auth mentor onboarding & security regressions', () => {
 
     await vi.advanceTimersByTimeAsync(1000);
     expect(refreshCalls).toBe(1);
+  });
+
+  it('preserves valid credentials on refresh timeout, schedules bounded retry, and clears on 401 or expiry', async () => {
+    vi.useFakeTimers();
+    const shortToken = createJwt('student-timeout-refresh', 30);
+    const freshToken = createJwt('student-timeout-refresh', 3600);
+    let refreshMode: 'timeout' | 'succeed' | '401' = 'timeout';
+    let refreshCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: shortToken,
+              user: { subject: 'student-timeout-refresh', fullName: 'Timeout User', email: 'to@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/refresh') {
+          refreshCalls += 1;
+          if (refreshMode === 'timeout') {
+            return new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            });
+          }
+          if (refreshMode === '401') {
+            return Promise.resolve(Response.json({}, { status: 401 }));
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: freshToken,
+              user: { subject: 'student-timeout-refresh', fullName: 'Timeout User', email: 'to@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') return Promise.resolve(Response.json({ ok: true }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    await establish('login', { email: 'to@example.com', password: 'password1234' });
+    // Scheduled refresh fires at 1s; timeout occurs at +15s (16s elapsed, 14s remaining on 30s token)
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refreshCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(15000);
+
+    // Valid credentials preserved because token is still unexpired and subject matches
+    expect(authenticated()).toBe(true);
+    expect(getStoredUser().subject).toBe('student-timeout-refresh');
+
+    // Avoids tight 1s retry loop; retries at >= 5s
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(refreshCalls).toBe(1);
+
+    refreshMode = 'succeed';
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(refreshCalls).toBe(2);
+    expect(authenticated()).toBe(true);
+    expect(getAccessToken()).toBe(freshToken);
+
+    // Definitive 401 clears credentials
+    refreshMode = '401';
+    await restore();
+    expect(authenticated()).toBe(false);
+    expect(getStoredUser().subject).toBeUndefined();
+  });
+
+  it('preserves timeout error when reading a 403 login response and keeps fallback for malformed JSON', async () => {
+    vi.useFakeTimers();
+    let mode: 'stall-403' | 'malformed-403' = 'stall-403';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/login') {
+          if (mode === 'stall-403') {
+            return Promise.resolve({
+              status: 403,
+              ok: false,
+              json: () => new Promise(() => {}),
+            } as unknown as Response);
+          }
+          return Promise.resolve({
+            status: 403,
+            ok: false,
+            json: () => Promise.reject(new SyntaxError('Unexpected token')),
+          } as unknown as Response);
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    const stalled = establish('login', { email: 'mentor@example.com', password: 'password1234' });
+    const stalledAssert = expect(stalled).rejects.toThrow(/timed out/i);
+    await vi.advanceTimersByTimeAsync(15000);
+    await stalledAssert;
+
+    mode = 'malformed-403';
+    await expect(establish('login', { email: 'mentor@example.com', password: 'password1234' })).rejects.toThrow(
+      /Access denied/i,
+    );
+  });
+
+  it('clears the old session after successful logout even when another login is queued', async () => {
+    const tokenA = createJwt('user-a');
+    const tokenB = createJwt('user-b');
+    const logoutDeferred = deferred<Response>();
+    const logoutStarted = deferred<void>();
+    let nextLoginFails = true;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.email === 'a@example.com') {
+            return Promise.resolve(
+              Response.json({
+                accessToken: tokenA,
+                user: { subject: 'user-a', fullName: 'User A', email: 'a@example.com', role: 'student' },
+              }),
+            );
+          }
+          if (nextLoginFails) {
+            return Promise.resolve(Response.json({}, { status: 401 }));
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: tokenB,
+              user: { subject: 'user-b', fullName: 'User B', email: 'b@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') {
+          logoutStarted.resolve();
+          return logoutDeferred.promise;
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    // Scenario 1: Queued login fails after logout succeeds -> user A must NOT remain authenticated
+    await establish('login', { email: 'a@example.com', password: 'password1234' });
+    expect(authenticated()).toBe(true);
+
+    const logoutPromise = logout();
+    await logoutStarted.promise;
+    const failedQueuedLogin = establish('login', { email: 'b@example.com', password: 'wrong' });
+    logoutDeferred.resolve(Response.json({ ok: true }));
+
+    await logoutPromise;
+    await expect(failedQueuedLogin).rejects.toThrow(/Invalid credentials/i);
+    expect(authenticated()).toBe(false);
+    expect(getAccessToken()).toBeNull();
+    expect(getStoredUser().subject).toBeUndefined();
+
+    // Scenario 2: Queued login succeeds after logout succeeds -> user B establishes session
+    nextLoginFails = false;
+    await establish('login', { email: 'a@example.com', password: 'password1234' });
+    const logoutDeferred2 = deferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/logout') return logoutDeferred2.promise;
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: tokenB,
+              user: { subject: 'user-b', fullName: 'User B', email: 'b@example.com', role: 'student' },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    const logoutPromise2 = logout();
+    const succeededQueuedLogin = establish('login', { email: 'b@example.com', password: 'password1234' });
+    logoutDeferred2.resolve(Response.json({ ok: true }));
+    await logoutPromise2;
+    await succeededQueuedLogin;
+    expect(authenticated()).toBe(true);
+    expect(getStoredUser().subject).toBe('user-b');
+    expect(getAccessToken()).toBe(tokenB);
+  });
+
+  it('reloads the application list when Search is submitted again with the same query', async () => {
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com');
+    let listCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/auth/admin/mentors?')) {
+          listCalls += 1;
+          if (listCalls === 1) {
+            return Promise.resolve(Response.json({ error: 'Temporary outage' }, { status: 503 }));
+          }
+          return Promise.resolve(Response.json({ applications: [appA], total: 1 }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText(/Temporary outage/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    await screen.findByText('Alice Applicant');
+    expect(listCalls).toBe(2);
+    expect(screen.queryByText(/Temporary outage/i)).toBeNull();
+  });
+
+  it('bounds administrator decision requests, reconciles on timeout, and surfaces uncertain-outcome refresh', async () => {
+    vi.useFakeTimers();
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com', 'pending');
+    let reconcileMode: 'applied' | 'fail' = 'applied';
+    let decisionCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/auth/admin/mentors?status=pending')) {
+          return Promise.resolve(Response.json({ applications: [appA], total: 1 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=')) {
+          if (reconcileMode === 'applied') {
+            return Promise.resolve(
+              Response.json({
+                applications: [{ ...appA, application: { ...appA.application, status: 'approved', delivery: 'sent' } }],
+                total: 1,
+              }),
+            );
+          }
+          return Promise.resolve(Response.json({ error: 'Unavailable' }, { status: 503 }));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision') {
+          decisionCalls += 1;
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          });
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText('Alice Applicant')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await vi.advanceTimersByTimeAsync(15000);
+
+    // Reconciled as already approved on server without retrying mutation
+    expect(decisionCalls).toBe(1);
+    expect(screen.getByRole('status').textContent).toContain('Approved Alice Applicant (alice@example.com)');
+
+    // Now test failed reconciliation -> uncertain-outcome UI + disabled decision buttons
+    reconcileMode = 'fail';
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await vi.advanceTimersByTimeAsync(15000);
+
+    expect(decisionCalls).toBe(2);
+    expect(screen.getByText(/could not be confirmed/i)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /Approve application/i }) as HTMLButtonElement).disabled).toBe(true);
+
+    reconcileMode = 'applied';
+    fireEvent.click(screen.getByRole('button', { name: /Refresh application status/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/could not be confirmed/i)).toBeNull();
+    expect(screen.getByRole('status').textContent).toContain('Approved Alice Applicant (alice@example.com)');
+  });
+
+  it('keeps uncertain applicant A protected across unrelated search, pagination, B operations, and tracks multiple uncertain applicants independently', async () => {
+    vi.useFakeTimers();
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com', 'pending');
+    const appB = makeApplicant('app-b', 'Bob Applicant', 'bob@example.com', 'pending');
+    const appC = makeApplicant('app-c', 'Carol Applicant', 'carol@example.com', 'pending');
+    let reconcileBobSuccess = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/auth/admin/mentors?status=pending')) {
+          return Promise.resolve(Response.json({ applications: [appA, appB, appC], total: 30 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=bob')) {
+          if (reconcileBobSuccess) {
+            return Promise.resolve(
+              Response.json({
+                applications: [{ ...appB, application: { ...appB.application, status: 'approved', delivery: 'sent' } }],
+                total: 1,
+              }),
+            );
+          }
+          return Promise.resolve(Response.json({ error: 'Unavailable' }, { status: 503 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=')) {
+          return Promise.resolve(Response.json({ error: 'Unavailable' }, { status: 503 }));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision' || url === '/api/auth/admin/mentors/app-b/decision') {
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          });
+        }
+        if (url === '/api/auth/admin/mentors/app-c/decision') {
+          return Promise.resolve(Response.json({ status: 'approved', delivery: 'sent' }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Timeout Alice -> uncertain
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(screen.getByText(/Alice Applicant \(alice@example\.com\) timed out/i)).toBeTruthy();
+
+    // Unrelated Search and Pagination do NOT clear Alice's uncertainty
+    fireEvent.change(screen.getByLabelText(/Search applicants/i), { target: { value: 'carol' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/Alice Applicant \(alice@example\.com\) timed out/i)).toBeTruthy();
+
+    // Successful operation on Carol does NOT unlock Alice
+    fireEvent.click(screen.getByRole('button', { name: /Carol Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/Alice Applicant \(alice@example\.com\) timed out/i)).toBeTruthy();
+
+    // Timeout Bob -> both Alice and Bob are tracked independently
+    fireEvent.click(screen.getByRole('button', { name: /Bob Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(screen.getByText(/Alice Applicant \(alice@example\.com\) timed out/i)).toBeTruthy();
+    expect(screen.getByText(/Bob Applicant \(bob@example\.com\) timed out/i)).toBeTruthy();
+
+    // Refreshing Bob resolves only Bob, leaving Alice uncertain and locked
+    reconcileBobSuccess = true;
+    const refreshButtons = screen.getAllByRole('button', { name: /Refresh application status/i });
+    expect(refreshButtons).toHaveLength(2);
+    fireEvent.click(refreshButtons[1]);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(/Bob Applicant \(bob@example\.com\) timed out/i)).toBeNull();
+    expect(screen.getByText(/Alice Applicant \(alice@example\.com\) timed out/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    expect((screen.getByRole('button', { name: /Approve application/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('preserves uncertainty when post-timeout snapshot is still pending and reconciles HTTP 409 without retrying mutation', async () => {
+    vi.useFakeTimers();
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com', 'pending');
+    const appB = makeApplicant('app-b', 'Bob Applicant', 'bob@example.com', 'pending');
+    let decisionACalls = 0;
+    let decisionBCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.startsWith('/api/auth/admin/mentors?status=pending')) {
+          return Promise.resolve(Response.json({ applications: [appA, appB], total: 2 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=alice')) {
+          return Promise.resolve(Response.json({ applications: [appA], total: 1 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=bob')) {
+          return Promise.resolve(
+            Response.json({
+              applications: [{ ...appB, application: { ...appB.application, status: 'rejected' } }],
+              total: 1,
+            }),
+          );
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision') {
+          decisionACalls += 1;
+          return new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          });
+        }
+        if (url === '/api/auth/admin/mentors/app-b/decision') {
+          decisionBCalls += 1;
+          return Promise.resolve(Response.json({ error: 'Application has already been reviewed or does not exist.' }, { status: 409 }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // Timeout followed by 'pending' snapshot preserves uncertainty
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(decisionACalls).toBe(1);
+    expect(screen.getByText(/backend still reports pending/i)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /Approve application/i }) as HTMLButtonElement).disabled).toBe(true);
+
+    // HTTP 409 reconciles Bob's backend status without retrying the mutation
+    fireEvent.click(screen.getByRole('button', { name: /Bob Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(decisionBCalls).toBe(1);
+    expect(screen.getByText(/Could not update Bob Applicant \(bob@example\.com\): Application is already rejected\./i)).toBeTruthy();
+  });
+
+  it('preserves persistent email delivery recovery notices across CV download and failed resend, and resolves on successful resend', async () => {
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com', 'pending');
+    let currentStatus = 'pending';
+    let resendShouldSucceed = false;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/auth/admin/mentors?')) {
+          return Promise.resolve(
+            Response.json({
+              applications: [{ ...appA, application: { ...appA.application, status: currentStatus } }],
+              total: 1,
+            }),
+          );
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision') {
+          currentStatus = 'approved';
+          return Promise.resolve(Response.json({ status: 'approved', delivery: 'failed' }));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/cv') {
+          return Promise.resolve(new Response(new Blob(['%PDF-1.4'], { type: 'application/pdf' }), { status: 200 }));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/resend') {
+          if (resendShouldSucceed) {
+            return Promise.resolve(Response.json({ delivery: 'sent' }));
+          }
+          return Promise.resolve(Response.json({ delivery: 'failed' }, { status: 503 }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:cv'), revokeObjectURL: vi.fn() });
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Alice Applicant');
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+
+    await screen.findByText(/Approved Alice Applicant \(alice@example\.com\), but verification email delivery failed/i);
+
+    // Download CV -> recovery notice MUST remain
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Download CV securely/i }));
+    await waitFor(() => expect((screen.getByRole('button', { name: /Download CV securely/i }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText(/Approved Alice Applicant \(alice@example\.com\), but verification email delivery failed/i)).toBeTruthy();
+
+    // Failed resend -> recovery notice MUST remain alongside the resend error
+    fireEvent.click(screen.getByRole('button', { name: /Resend verification email/i }));
+    await screen.findByText(/Could not resend verification email to Alice Applicant/i);
+    expect(screen.getByText(/Approved Alice Applicant \(alice@example\.com\), but verification email delivery failed/i)).toBeTruthy();
+
+    // Successful resend -> resolves recovery notice
+    resendShouldSucceed = true;
+    fireEvent.click(screen.getByRole('button', { name: /Resend verification email/i }));
+    await screen.findByText(/Verification email resent to Alice Applicant/i);
+    expect(screen.queryByText(/verification email delivery failed/i)).toBeNull();
+  });
+
+  it('preserves concurrent applicant recovery notices regardless of completion order and clears on admin switch', async () => {
+    const adminAToken = createJwt('admin-a');
+    const adminBToken = createJwt('admin-b');
+    setAccessToken(adminAToken);
+    saveStoredUser({
+      subject: 'admin-a',
+      fullName: 'Admin A',
+      firstName: 'Admin',
+      email: 'admina@example.com',
+      role: 'admin',
+      username: 'admina',
+      initials: 'AA',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com');
+    const appB = makeApplicant('app-b', 'Bob Applicant', 'bob@example.com');
+    const approveA = deferred<Response>();
+    const approveB = deferred<Response>();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/auth/admin/mentors?')) {
+          return Promise.resolve(Response.json({ applications: [appA, appB], total: 2 }));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision') return approveA.promise;
+        if (url === '/api/auth/admin/mentors/app-b/decision') return approveB.promise;
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Alice Applicant');
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+
+    fireEvent.click(screen.getByRole('button', { name: /Bob Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+
+    // Alice completes first with failed delivery, then Bob completes with sent delivery
+    await act(async () => {
+      approveA.resolve(Response.json({ status: 'approved', delivery: 'failed' }));
+    });
+    await act(async () => {
+      approveB.resolve(Response.json({ status: 'approved', delivery: 'sent' }));
+    });
+
+    expect(screen.getByText(/Approved Alice Applicant \(alice@example\.com\), but verification email delivery failed/i)).toBeTruthy();
+    expect(screen.getByText(/Approved Bob Applicant \(bob@example\.com\)\. Verification email sent/i)).toBeTruthy();
+
+    // Switching admin account clears all notices
+    act(() => {
+      setAccessToken(adminBToken);
+      saveStoredUser({
+        subject: 'admin-b',
+        fullName: 'Admin B',
+        firstName: 'Admin',
+        email: 'adminb@example.com',
+        role: 'admin',
+        username: 'adminb',
+        initials: 'AB',
+      });
+    });
+
+    expect(screen.queryByText(/Approved Alice Applicant/i)).toBeNull();
+    expect(screen.queryByText(/Approved Bob Applicant/i)).toBeNull();
   });
 });

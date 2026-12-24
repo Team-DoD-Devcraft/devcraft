@@ -1,5 +1,6 @@
 import { clearStoredUser, getStoredUser, saveStoredUser, type UserRole } from "./auth";
 import {
+  clearAccessToken,
   getAccessToken,
   getAccessTokenExpiresAt,
   getAccessTokenSubject,
@@ -10,16 +11,39 @@ const AUTH_REQUEST_TIMEOUT_MS = 15000;
 const REFRESH_INTERVAL_MS = 240000;
 const REFRESH_LEAD_MS = 30000;
 const MIN_REFRESH_DELAY_MS = 1000;
+const TRANSIENT_RETRY_MIN_MS = 5000;
 let verifiedToken: string | null = null;
 let refreshTimer: number | undefined;
-function scheduleRefresh() {
+
+class AuthRequestError extends Error {
+  readonly transient: boolean;
+  constructor(message: string, transient = false) {
+    super(message);
+    this.transient = transient;
+  }
+}
+
+function isTransientAuthError(err: unknown): boolean {
+  return (
+    (err instanceof AuthRequestError && err.transient) ||
+    (err instanceof Error &&
+      (err as { transient?: boolean }).transient === true)
+  );
+}
+
+function scheduleRefresh(minDelayMs = MIN_REFRESH_DELAY_MS) {
   window.clearTimeout(refreshTimer);
   const expiresAtMs = getAccessTokenExpiresAt();
   if (!expiresAtMs) return;
   const remainingMs = expiresAtMs - Date.now();
+  if (remainingMs <= 0) return;
+  const boundedMin = Math.min(
+    minDelayMs,
+    Math.max(MIN_REFRESH_DELAY_MS, Math.floor(remainingMs / 2)),
+  );
   const delay = Math.min(
     REFRESH_INTERVAL_MS,
-    Math.max(MIN_REFRESH_DELAY_MS, remainingMs - REFRESH_LEAD_MS),
+    Math.max(boundedMin, remainingMs - REFRESH_LEAD_MS),
   );
   refreshTimer = window.setTimeout(() => {
     void restore();
@@ -61,11 +85,19 @@ export function safeRedirect(value: string | null) {
 }
 async function readJsonWithSignal(response: Response, signal: AbortSignal) {
   if (signal.aborted) {
-    throw new Error("Authentication request timed out. Please try again.");
+    throw new AuthRequestError(
+      "Authentication request timed out. Please try again.",
+      true,
+    );
   }
   return new Promise<unknown>((resolve, reject) => {
     const onAbort = () => {
-      reject(new Error("Authentication request timed out. Please try again."));
+      reject(
+        new AuthRequestError(
+          "Authentication request timed out. Please try again.",
+          true,
+        ),
+      );
     };
     signal.addEventListener("abort", onAbort, { once: true });
     response
@@ -92,25 +124,45 @@ async function request(action: string, body: object, signal: AbortSignal) {
   }).catch((err: unknown) => {
     if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
       return Promise.reject(
-        new Error("Authentication request timed out. Please try again."),
+        new AuthRequestError(
+          "Authentication request timed out. Please try again.",
+          true,
+        ),
       );
     }
-    return Promise.reject(err);
+    if (err instanceof Error) {
+      return Promise.reject(Object.assign(err, { transient: true }));
+    }
+    return Promise.reject(new AuthRequestError("Network error.", true));
   });
   if (action === "login" && response.status === 403) {
-    const data = (await readJsonWithSignal(response, signal).catch(() => ({}))) as {
+    const data = (await readJsonWithSignal(response, signal).catch((err) => {
+      if (signal.aborted) throw err;
+      return {};
+    })) as {
       status?: string;
       reason?: string;
     };
-    throw new Error(data.status === "pending" ? "Your mentor application is pending administrator review." : data.status === "rejected" ? "Application rejected: " + (data.reason || "Contact the administrator.") : data.status === "approved" ? "Your application is approved. Verify your email before logging in." : "Access denied.");
+    throw new AuthRequestError(
+      data.status === "pending"
+        ? "Your mentor application is pending administrator review."
+        : data.status === "rejected"
+          ? "Application rejected: " +
+            (data.reason || "Contact the administrator.")
+          : data.status === "approved"
+            ? "Your application is approved. Verify your email before logging in."
+            : "Access denied.",
+      false,
+    );
   }
   if (!response.ok)
-    throw new Error(
+    throw new AuthRequestError(
       response.status === 401
         ? "Invalid credentials or expired session."
         : response.status === 409
           ? "An account already uses this email."
           : "Authentication request failed. Please try again.",
+      response.status >= 500,
     );
   return response;
 }
@@ -221,11 +273,15 @@ export function restore() {
   if (restoring) return restoring;
   const epoch = sessionEpoch;
   return (restoring = establish("refresh")
-    .catch(() => {
-      if (epoch === sessionEpoch) {
-        verifiedToken = null;
-        clearStoredUser();
+    .catch((err) => {
+      if (epoch !== sessionEpoch) return;
+      if (isTransientAuthError(err) && authenticated()) {
+        scheduleRefresh(TRANSIENT_RETRY_MIN_MS);
+        return;
       }
+      window.clearTimeout(refreshTimer);
+      verifiedToken = null;
+      clearStoredUser();
     })
     .finally(() => {
       restoring = undefined;
@@ -235,20 +291,15 @@ export function logout() {
   const epoch = ++sessionEpoch;
   if (!verifiedToken) clearStoredUser();
   return serialize(async () => {
-    if (epoch !== sessionEpoch) {
-      throw new Error("Authentication request was superseded.");
-    }
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => {
       controller.abort();
     }, AUTH_REQUEST_TIMEOUT_MS);
     try {
       await request("logout", {}, controller.signal);
-      if (epoch !== sessionEpoch) {
-        throw new Error("Authentication request was superseded.");
-      }
       window.clearTimeout(refreshTimer);
       verifiedToken = null;
+      clearAccessToken();
       clearStoredUser();
       localStorage.setItem("devcraft_logout", String(Date.now()));
     } catch (err) {
