@@ -56,6 +56,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -582,6 +583,7 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     const studentToken = createJwt('student-1');
     const adminToken = createJwt('admin-2');
     const firstLoginDeferred = deferred<Response>();
+    const firstLoginStarted = deferred<void>();
 
     vi.stubGlobal(
       'fetch',
@@ -589,7 +591,10 @@ describe('Central Auth mentor onboarding & security regressions', () => {
         if (url === '/api/auth/refresh') return refreshDeferred.promise;
         if (url === '/api/auth/login') {
           const body = JSON.parse(String(init?.body || '{}'));
-          if (body.email === 'first@example.com') return firstLoginDeferred.promise;
+          if (body.email === 'first@example.com') {
+            firstLoginStarted.resolve();
+            return firstLoginDeferred.promise;
+          }
           return Promise.resolve(
             Response.json({
               accessToken: adminToken,
@@ -614,8 +619,9 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(authenticated()).toBe(true);
     expect(getStoredUser().subject).toBe('admin-2');
 
-    // Start login A, supersede it with login B before A resolves — A must reject
+    // Start login A, wait deterministically until its fetch is in-flight, then supersede with login B
     const supersededLogin = establish('login', { email: 'first@example.com', password: 'password1234' });
+    await firstLoginStarted.promise;
     const newerLogin = establish('login', { email: 'second@example.com', password: 'password1234' });
 
     firstLoginDeferred.resolve(
@@ -713,5 +719,219 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     });
 
     expect(clickedDownloads).toHaveLength(0);
+  });
+
+  it('aborts stalled authentication requests on timeout and releases the serialization queue', async () => {
+    vi.useFakeTimers();
+    const studentToken = createJwt('student-timeout');
+    let loginCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          loginCalls += 1;
+          if (loginCalls === 1) {
+            // Simulate a stalled request that rejects when its AbortSignal fires
+            return new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                const err = new Error('The operation was aborted.');
+                err.name = 'AbortError';
+                reject(err);
+              });
+            });
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: studentToken,
+              user: { subject: 'student-timeout', fullName: 'Student User', email: 'student@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') return Promise.resolve(Response.json({ ok: true }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    const stalledLogin = establish('login', { email: 'stalled@example.com', password: 'password1234' });
+    const stalledRejection = expect(stalledLogin).rejects.toThrow(/timed out/i);
+
+    await vi.advanceTimersByTimeAsync(15000);
+    await stalledRejection;
+
+    // Queue is released; a subsequent login proceeds without retrying the first
+    await establish('login', { email: 'student@example.com', password: 'password1234' });
+    expect(loginCalls).toBe(2);
+    expect(authenticated()).toBe(true);
+    expect(getStoredUser().subject).toBe('student-timeout');
+
+    await logout();
+  });
+
+  it('keeps administrator list errors separate from applicant-action errors', async () => {
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com', 'pending');
+    let listCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/auth/admin/mentors?')) {
+          listCalls += 1;
+          if (listCalls === 2) {
+            return Promise.resolve(Response.json({ error: 'Temporary list failure' }, { status: 503 }));
+          }
+          return Promise.resolve(Response.json({ applications: [appA], total: 1 }));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision') {
+          return Promise.resolve(Response.json({ error: 'Decision conflict' }, { status: 409 }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Alice Applicant');
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+
+    await screen.findByText(/Could not update Alice Applicant/i);
+
+    // Trigger list reload that fails -> both listError and actionError are visible
+    fireEvent.change(screen.getByLabelText(/Search applicants/i), { target: { value: 'alice' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await screen.findByText(/Temporary list failure/i);
+    expect(screen.getByText(/Could not update Alice Applicant/i)).toBeTruthy();
+
+    // Trigger list reload that succeeds -> clears listError, preserves actionError
+    fireEvent.change(screen.getByLabelText(/Search applicants/i), { target: { value: 'bob' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await waitFor(() => expect(screen.queryByText(/Temporary list failure/i)).toBeNull());
+    expect(screen.getByText(/Could not update Alice Applicant/i)).toBeTruthy();
+  });
+
+  it('preserves renewal after failed logout, login, and register, and stops renewal after successful logout', async () => {
+    vi.useFakeTimers();
+    const token = createJwt('student-renew');
+    let refreshCalls = 0;
+    let logoutShouldFail = true;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.email === 'bad@example.com') {
+            return Promise.resolve(Response.json({}, { status: 401 }));
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: token,
+              user: { subject: 'student-renew', fullName: 'Renew User', email: 'renew@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/register') {
+          return Promise.resolve(Response.json({}, { status: 409 }));
+        }
+        if (url === '/api/auth/logout') {
+          if (logoutShouldFail) return Promise.resolve(Response.json({}, { status: 503 }));
+          return Promise.resolve(Response.json({ ok: true }));
+        }
+        if (url === '/api/auth/refresh') {
+          refreshCalls += 1;
+          return Promise.resolve(
+            Response.json({
+              accessToken: token,
+              user: { subject: 'student-renew', fullName: 'Renew User', email: 'renew@example.com', role: 'student' },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    await establish('login', { email: 'renew@example.com', password: 'password1234' });
+
+    // Failed logout retains session and restores renewal timer
+    await expect(logout()).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(1);
+
+    // Failed login retains session and restores renewal timer
+    await expect(establish('login', { email: 'bad@example.com', password: 'wrong' })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(2);
+
+    // Failed register retains session and restores renewal timer
+    await expect(establish('register', { email: 'dup@example.com', password: 'password1234', fullName: 'Dup' })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(3);
+
+    // Successful logout clears session and does NOT restore renewal timer
+    logoutShouldFail = false;
+    await logout();
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(3);
+  });
+
+  it('schedules renewal according to the retained nearly-expired token lifetime', async () => {
+    vi.useFakeTimers();
+    const nearlyExpiredToken = createJwt('student-expiring', 10);
+    const freshToken = createJwt('student-expiring', 3600);
+    let refreshCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: nearlyExpiredToken,
+              user: { subject: 'student-expiring', fullName: 'Expiring User', email: 'expiring@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') {
+          return Promise.resolve(Response.json({}, { status: 503 }));
+        }
+        if (url === '/api/auth/refresh') {
+          refreshCalls += 1;
+          return Promise.resolve(
+            Response.json({
+              accessToken: freshToken,
+              user: { subject: 'student-expiring', fullName: 'Expiring User', email: 'expiring@example.com', role: 'student' },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    await establish('login', { email: 'expiring@example.com', password: 'password1234' });
+    await expect(logout()).rejects.toThrow();
+
+    // Token expires in 10s; renewal must fire well before 10s (and not wait 4 minutes)
+    await vi.advanceTimersByTimeAsync(500);
+    expect(refreshCalls).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refreshCalls).toBe(1);
   });
 });

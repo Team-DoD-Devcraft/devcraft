@@ -143,7 +143,7 @@ export function MentorAdmin() {
   const [status, setStatus] = useState('pending'), [search, setSearch] = useState(''), [query, setQuery] = useState(''), [page, setPage] = useState(0);
   const [items, setItems] = useState<Application[]>([]), [total, setTotal] = useState(0), [selectedId, setSelectedId] = useState<string | null>(null);
   const [draftReasons, setDraftReasons] = useState<Record<string, string>>({});
-  const [error, setError] = useState(''), [notice, setNotice] = useState(''), [listLoading, setListLoading] = useState(false), [version, setVersion] = useState(0);
+  const [listError, setListError] = useState(''), [actionError, setActionError] = useState(''), [notice, setNotice] = useState(''), [listLoading, setListLoading] = useState(false), [version, setVersion] = useState(0);
   const [decidingIds, setDecidingIds] = useState<Set<string>>(() => new Set());
   const [resendingIds, setResendingIds] = useState<Set<string>>(() => new Set());
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
@@ -185,7 +185,8 @@ export function MentorAdmin() {
     setTotal(0);
     setSelectedId(null);
     setDraftReasons({});
-    setError('');
+    setListError('');
+    setActionError('');
     setNotice('');
     setListLoading(false);
     setDecidingIds(new Set());
@@ -199,15 +200,17 @@ export function MentorAdmin() {
     const requestId = ++listRequestIdRef.current;
     const controller = new AbortController();
     setListLoading(true);
+    setListError('');
     void api(`admin/mentors?status=${status}&search=${encodeURIComponent(query)}&page=${page}`, undefined, controller.signal)
       .then(data => {
         if (epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
         setItems(data.applications);
         setTotal(data.total);
+        setListError('');
       })
       .catch(e => {
         if (controller.signal.aborted || epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
-        setError(messageOf(e));
+        setListError(messageOf(e));
       })
       .finally(() => {
         if (epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
@@ -228,7 +231,7 @@ export function MentorAdmin() {
     const label = applicantLabel(target);
     decidingRef.current.add(targetId);
     setDecidingIds(prev => withSetItem(prev, targetId, true));
-    setError('');
+    setActionError('');
     setNotice('');
     try {
       const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/decision`, { decision: value, reason: reasonText });
@@ -253,7 +256,7 @@ export function MentorAdmin() {
       setVersion(v => v + 1);
     } catch (e) {
       if (epoch !== subjectEpochRef.current) return;
-      setError(`Could not update ${label}: ${messageOf(e)}`);
+      setActionError(`Could not update ${label}: ${messageOf(e)}`);
     } finally {
       if (epoch === subjectEpochRef.current) {
         decidingRef.current.delete(targetId);
@@ -273,7 +276,7 @@ export function MentorAdmin() {
     activeControllersRef.current.add(controller);
     downloadingRef.current.add(targetId);
     setDownloadingIds(prev => withSetItem(prev, targetId, true));
-    setError('');
+    setActionError('');
     setNotice('');
     try {
       const token = getAccessToken();
@@ -293,7 +296,7 @@ export function MentorAdmin() {
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
       if (controller.signal.aborted || epoch !== subjectEpochRef.current) return;
-      setError(`Could not download CV for ${label}: ${messageOf(e)}`);
+      setActionError(`Could not download CV for ${label}: ${messageOf(e)}`);
     } finally {
       activeControllersRef.current.delete(controller);
       if (epoch === subjectEpochRef.current) {
@@ -312,21 +315,21 @@ export function MentorAdmin() {
     const label = applicantLabel(target);
     resendingRef.current.add(targetId);
     setResendingIds(prev => withSetItem(prev, targetId, true));
-    setError('');
+    setActionError('');
     setNotice('');
     try {
       const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/resend`, {});
       if (epoch !== subjectEpochRef.current) return;
       if (data?.delivery !== 'sent') {
         const deliveryIssue = data?.delivery === 'limited' ? 'was rate-limited' : 'failed';
-        setError(`Could not resend verification email to ${label}: email delivery ${deliveryIssue}.`);
+        setActionError(`Could not resend verification email to ${label}: email delivery ${deliveryIssue}.`);
         return;
       }
       setNotice(`Verification email resent to ${label}.`);
       setVersion(v => v + 1);
     } catch (e) {
       if (epoch !== subjectEpochRef.current) return;
-      setError(`Could not resend verification email to ${label}: ${messageOf(e)}`);
+      setActionError(`Could not resend verification email to ${label}: ${messageOf(e)}`);
     } finally {
       if (epoch === subjectEpochRef.current) {
         resendingRef.current.delete(targetId);
@@ -341,16 +344,18 @@ export function MentorAdmin() {
   const isSelectedMutating = isSelectedDeciding || isSelectedResending;
 
   return <Workspace title="Mentor application review">
-    <form className="mb-6 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); setError(''); setNotice(''); setPage(0); setQuery(search); setSelectedId(null); }}>
+    <form className="mb-6 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); setListError(''); setNotice(''); setPage(0); setQuery(search); setSelectedId(null); }}>
       <label className="flex-1">Search applicants<input className={input} value={search} onChange={e => setSearch(e.target.value)} maxLength={120} /></label>
-      <label>Status<select className={input} value={status} onChange={e => { setError(''); setNotice(''); setStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['pending', 'approved', 'rejected', 'active'].map(s => <option key={s}>{s}</option>)}</select></label><button className={button}>Search</button>
+      <label>Status<select className={input} value={status} onChange={e => { setListError(''); setNotice(''); setStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['pending', 'approved', 'rejected', 'active'].map(s => <option key={s}>{s}</option>)}</select></label><button className={button}>Search</button>
     </form>
-    {error && <p role="alert" className="mb-4 text-red-700">{error}</p>}{notice && <p role="status" className="mb-4">{notice}</p>}
+    {listError && <p role="alert" className="mb-4 text-red-700">{listError}</p>}
+    {actionError && <p role="alert" className="mb-4 text-red-700">{actionError}</p>}
+    {notice && <p role="status" className="mb-4">{notice}</p>}
     {listLoading && <p role="status">Loading…</p>}
     <div className="grid gap-5 md:grid-cols-2"><section aria-label="Applications" className="space-y-3"><p className="text-sm text-muted">{total} applications</p>
       {!listLoading && !items.length && <p>No matching applications.</p>}
       {items.map(item => <button key={item._id} className="block w-full rounded-xl border border-line bg-white p-4 text-left hover:border-brand" onClick={() => setSelectedId(item._id)}><strong>{item.fullName}</strong><span className="block break-all text-sm">{item.email}</span><span className="text-sm text-brand">{item.application.status}</span></button>)}
-      <div className="flex gap-3"><button disabled={!page || listLoading} onClick={() => { setError(''); setNotice(''); setPage(page - 1); }}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 25 >= total || listLoading} onClick={() => { setError(''); setNotice(''); setPage(page + 1); }}>Next</button></div>
+      <div className="flex gap-3"><button disabled={!page || listLoading} onClick={() => { setListError(''); setNotice(''); setPage(page - 1); }}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 25 >= total || listLoading} onClick={() => { setListError(''); setNotice(''); setPage(page + 1); }}>Next</button></div>
     </section>{selected && <section aria-label="Applicant details" className="space-y-4 rounded-xl border border-line bg-white p-5"><h2 className="text-xl font-semibold">{selected.fullName}</h2>
       <dl className="space-y-3 break-words">{Object.entries(selected.application).filter(([k]) => ['professionalTitle', 'organization', 'qualifications', 'experience', 'expertise', 'biography', 'portfolio', 'status', 'submittedAt', 'reviewedAt', 'reviewer', 'rejectionReason', 'delivery'].includes(k)).map(([k,v]) => <div key={k}><dt className="text-xs font-semibold text-muted">{k.replace(/([A-Z])/g, ' $1')}</dt><dd className="whitespace-pre-wrap">{Array.isArray(v) ? v.join(', ') : String(v)}</dd></div>)}</dl>
       <button className="text-brand disabled:opacity-50" disabled={isSelectedDownloading} onClick={() => void download()}>{isSelectedDownloading ? 'Downloading CV…' : 'Download CV securely'}</button>
