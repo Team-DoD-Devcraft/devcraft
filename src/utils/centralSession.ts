@@ -26,6 +26,10 @@ async function request(action: string, body: object) {
     headers: { "Content-Type": "application/json", "X-DevCraft-Request": "1" },
     body: JSON.stringify(body),
   });
+  if (response.status === 403) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.status === "pending" ? "Your mentor application is pending administrator review." : data.status === "rejected" ? "Application rejected: " + (data.reason || "Contact the administrator.") : data.status === "approved" ? "Your application is approved. Verify your email before logging in." : "Access denied.");
+  }
   if (!response.ok)
     throw new Error(
       response.status === 401
@@ -53,6 +57,7 @@ export function establish(
     setAccessToken(accessToken);
     saveStoredUser({
       subject: user.subject,
+      role: user.role,
       fullName: user.fullName,
       email: user.email,
       firstName: parts[0],

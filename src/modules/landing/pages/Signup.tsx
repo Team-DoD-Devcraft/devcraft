@@ -79,8 +79,8 @@ export function Signup() {
 
           <button
             type="button"
-            disabled
-            title="Mentor verification required"
+            onClick={() => navigate("/mentor/signup")}
+            title="Apply to become a mentor"
             aria-pressed={false}
             className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all border-line bg-white hover:bg-subtle`}
           >

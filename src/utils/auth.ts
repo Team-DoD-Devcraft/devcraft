@@ -2,6 +2,7 @@ import { clearAccessToken, getAccessTokenSubject } from "./accessToken";
 
 export interface DevCraftUser {
   subject?: string;
+  role?: "student" | "mentor" | "admin";
   firstName: string;
   fullName: string;
   initials: string;

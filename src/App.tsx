@@ -1,3 +1,4 @@
+import { MentorSignup, MentorConfirmation, MentorVerify, MentorHome, MentorAdmin, RoleRoute } from './modules/landing/pages/MentorOnboarding';
 import { AuthenticatedRoute } from './components/layout/AuthenticatedRoute';
 import { Landing, Login, Signup, ForgotPassword } from './modules/landing';
 import React, { Suspense, lazy } from 'react';
@@ -49,7 +50,13 @@ export function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/mentor/signup" element={<MentorSignup />} />
+          <Route path="/mentor/confirmation" element={<MentorConfirmation />} />
+          <Route path="/mentor/verify" element={<MentorVerify />} />
           <Route element={<AuthenticatedRoute />}>
+          <Route element={<RoleRoute role="mentor" />}><Route path="/mentor" element={<MentorHome />} /></Route>
+          <Route element={<RoleRoute role="admin" />}><Route path="/admin/mentors" element={<MentorAdmin />} /></Route>
+          <Route element={<RoleRoute role="student" />}>
           <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
           <Route element={<AppShell />}>
             {/* Dashboard / Launchpad */}
@@ -102,6 +109,7 @@ export function App() {
 
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
+          </Route>
           </Route>
           </Route>
           </Route>

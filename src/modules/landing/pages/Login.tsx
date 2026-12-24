@@ -11,6 +11,8 @@ import {
 import { AuthLayout } from "../components/AuthLayout";
 import { establish, safeRedirect } from "../../../utils/centralSession";
 
+import { getStoredUser } from "../../../utils/auth";
+
 export function Login() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -25,7 +27,8 @@ export function Login() {
     event.preventDefault();
     try {
       await establish("login", { email, password });
-      navigate(destination, { replace: true });
+      const role = getStoredUser().role;
+      navigate(role === "mentor" ? "/mentor" : role === "admin" ? "/admin/mentors" : destination, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed.");
     }
@@ -85,7 +88,7 @@ export function Login() {
         <div className="h-px flex-1 bg-line" />
       </div>
 
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error} <Link className="text-brand underline" to="/mentor/verify">Mentor email verification</Link></p>}
       <form onSubmit={handleSubmit} className="space-y-4">
         <div>
           <label
