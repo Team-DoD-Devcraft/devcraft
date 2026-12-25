@@ -15,6 +15,13 @@ const TRANSIENT_RETRY_MIN_MS = 5000;
 const MAX_REFRESH_DELAY_MS = 2_147_483_647;
 let verifiedToken: string | null = null;
 let refreshTimer: number | undefined;
+let refreshNotBeforeMs = 0;
+let refreshNotBeforeSessionKey: string | null = null;
+
+function clearRefreshCooldown() {
+  refreshNotBeforeMs = 0;
+  refreshNotBeforeSessionKey = null;
+}
 
 class AuthRequestError extends Error {
   readonly transient: boolean;
@@ -48,28 +55,38 @@ function isTransientAuthError(err: unknown): boolean {
   );
 }
 
-function scheduleRefresh(
-  minDelayMs = MIN_REFRESH_DELAY_MS,
-  retryAfterMs?: number,
-) {
+function scheduleRefresh(minDelayMs = MIN_REFRESH_DELAY_MS) {
   window.clearTimeout(refreshTimer);
+  if (
+    refreshNotBeforeSessionKey &&
+    refreshNotBeforeSessionKey !== verifiedToken
+  ) {
+    clearRefreshCooldown();
+  }
+  const cooldownRemainingMs =
+    refreshNotBeforeSessionKey === verifiedToken
+      ? Math.max(0, refreshNotBeforeMs - Date.now())
+      : 0;
+  if (cooldownRemainingMs <= 0 && refreshNotBeforeSessionKey === verifiedToken) {
+    clearRefreshCooldown();
+  }
   const expiresAtMs = getAccessTokenExpiresAt();
-  if (!expiresAtMs) return;
-  const remainingMs = expiresAtMs - Date.now();
-  if (remainingMs <= 0) return;
-  const boundedMin = Math.min(
-    minDelayMs,
-    Math.max(MIN_REFRESH_DELAY_MS, Math.floor(remainingMs / 2)),
-  );
-  const baseDelay = Math.min(
-    REFRESH_INTERVAL_MS,
-    Math.max(boundedMin, remainingMs - REFRESH_LEAD_MS),
-  );
+  const remainingMs = expiresAtMs ? expiresAtMs - Date.now() : 0;
+  if (remainingMs <= 0 && cooldownRemainingMs <= 0) return;
+  let baseDelay = 0;
+  if (remainingMs > 0) {
+    const boundedMin = Math.min(
+      minDelayMs,
+      Math.max(MIN_REFRESH_DELAY_MS, Math.floor(remainingMs / 2)),
+    );
+    baseDelay = Math.min(
+      REFRESH_INTERVAL_MS,
+      Math.max(boundedMin, remainingMs - REFRESH_LEAD_MS),
+    );
+  }
   const delay =
-    typeof retryAfterMs === "number" &&
-    Number.isFinite(retryAfterMs) &&
-    retryAfterMs > 0
-      ? Math.min(Math.max(baseDelay, retryAfterMs), MAX_REFRESH_DELAY_MS)
+    cooldownRemainingMs > 0
+      ? Math.min(Math.max(baseDelay, cooldownRemainingMs), MAX_REFRESH_DELAY_MS)
       : baseDelay;
   refreshTimer = window.setTimeout(() => {
     void restore();
@@ -290,9 +307,11 @@ export function establish(
         getAccessTokenSubject() !== user.subject
       ) {
         verifiedToken = null;
+        clearRefreshCooldown();
         clearStoredUser();
         throw new Error("Invalid or mismatched authentication token.");
       }
+      clearRefreshCooldown();
       scheduleRefresh();
     } catch (err) {
       if (action !== "refresh" && epoch === sessionEpoch && authenticated()) {
@@ -307,18 +326,40 @@ export function establish(
 let restoring: Promise<void> | undefined;
 export function restore() {
   if (restoring) return restoring;
+  if (
+    refreshNotBeforeSessionKey &&
+    refreshNotBeforeSessionKey === verifiedToken &&
+    refreshNotBeforeMs > Date.now()
+  ) {
+    scheduleRefresh(TRANSIENT_RETRY_MIN_MS);
+    return Promise.resolve();
+  }
   const epoch = sessionEpoch;
   return (restoring = establish("refresh")
     .catch((err) => {
       if (epoch !== sessionEpoch) return;
       if (isTransientAuthError(err) && authenticated()) {
-        const retryAfterMs =
-          err instanceof AuthRequestError ? err.retryAfterMs : undefined;
-        scheduleRefresh(TRANSIENT_RETRY_MIN_MS, retryAfterMs);
+        if (
+          err instanceof AuthRequestError &&
+          typeof err.retryAfterMs === "number" &&
+          Number.isFinite(err.retryAfterMs) &&
+          err.retryAfterMs > 0
+        ) {
+          const deadline =
+            Date.now() + Math.min(err.retryAfterMs, MAX_REFRESH_DELAY_MS);
+          const previousDeadline =
+            refreshNotBeforeSessionKey === verifiedToken
+              ? refreshNotBeforeMs
+              : 0;
+          refreshNotBeforeMs = Math.max(previousDeadline, deadline);
+          refreshNotBeforeSessionKey = verifiedToken;
+        }
+        scheduleRefresh(TRANSIENT_RETRY_MIN_MS);
         return;
       }
       window.clearTimeout(refreshTimer);
       verifiedToken = null;
+      clearRefreshCooldown();
       clearStoredUser();
     })
     .finally(() => {
@@ -327,7 +368,10 @@ export function restore() {
 }
 export function logout() {
   const epoch = ++sessionEpoch;
-  if (!verifiedToken) clearStoredUser();
+  if (!verifiedToken) {
+    clearRefreshCooldown();
+    clearStoredUser();
+  }
   return serialize(async () => {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => {
@@ -337,6 +381,7 @@ export function logout() {
       await request("logout", {}, controller.signal);
       window.clearTimeout(refreshTimer);
       verifiedToken = null;
+      clearRefreshCooldown();
       clearAccessToken();
       clearStoredUser();
       localStorage.setItem("devcraft_logout", String(Date.now()));
@@ -358,6 +403,7 @@ window.addEventListener("storage", (event) => {
     sessionEpoch += 1;
     window.clearTimeout(refreshTimer);
     verifiedToken = null;
+    clearRefreshCooldown();
     clearStoredUser();
   }
 });

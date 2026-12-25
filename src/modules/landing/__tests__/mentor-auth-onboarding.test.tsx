@@ -1805,10 +1805,14 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     // 5. Superseded refresh response cannot replace a newer session
     await establish('login', { email: 'body@example.com', password: 'password1234' });
     const slowRefresh = deferred<Response>();
+    const refreshStarted = deferred<void>();
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string) => {
-        if (url === '/api/auth/refresh') return slowRefresh.promise;
+        if (url === '/api/auth/refresh') {
+          refreshStarted.resolve();
+          return slowRefresh.promise;
+        }
         if (url === '/api/auth/login') {
           return Promise.resolve(
             Response.json({
@@ -1822,6 +1826,7 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     );
 
     const oldRefresh = restore();
+    await refreshStarted.promise;
     const newerLogin = establish('login', { email: 'new@example.com', password: 'password1234' });
     slowRefresh.resolve(
       Response.json({
@@ -1922,5 +1927,352 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(refreshCalls).toBe(1);
     await vi.advanceTimersByTimeAsync(10000);
     expect(refreshCalls).toBe(1);
+    await logout();
+
+    // 4. Valid future HTTP-date, past HTTP-date, and non-numeric invalid header with deterministic fake time
+    vi.setSystemTime(new Date('2026-12-25T12:00:00.000Z'));
+    refreshCalls = 0;
+    refreshMode = '429';
+    retryAfterHeader = new Date('2026-12-25T12:05:00.000Z').toUTCString(); // +300s (> 240s normal interval)
+    await establish('login', { email: 'long@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(1);
+    refreshMode = 'succeed';
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(refreshCalls).toBe(2);
+    await logout();
+
+    // Past HTTP-date falls back to normal transient delay (5s+, no immediate retry)
+    refreshCalls = 0;
+    refreshMode = '429';
+    retryAfterHeader = new Date('2026-12-25T11:59:00.000Z').toUTCString();
+    await establish('login', { email: 'long@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refreshCalls).toBe(1);
+    await logout();
+
+    // Non-numeric invalid header falls back safely without immediate retry
+    refreshCalls = 0;
+    retryAfterHeader = 'not-a-valid-retry-after';
+    await establish('login', { email: 'long@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refreshCalls).toBe(1);
+  });
+
+  it('preserves the absolute Retry-After deadline across failed logout, login, register, and early restore calls', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-25T12:00:00.000Z'));
+    let refreshCalls = 0;
+    let refreshMode: '429' | 'succeed' = '429';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.email === 'bad@example.com') {
+            return Promise.resolve(Response.json({}, { status: 401 }));
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('student-deadline', 3600),
+              user: { subject: 'student-deadline', fullName: 'Deadline User', email: 'deadline@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/register') {
+          return Promise.resolve(Response.json({}, { status: 409 }));
+        }
+        if (url === '/api/auth/logout') {
+          return Promise.resolve(Response.json({}, { status: 503 }));
+        }
+        if (url === '/api/auth/refresh') {
+          refreshCalls += 1;
+          if (refreshMode === '429') {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: 'Rate limited' }), {
+                status: 429,
+                headers: { 'Retry-After': '300' },
+              }),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('student-deadline', 3600),
+              user: { subject: 'student-deadline', fullName: 'Deadline User', email: 'deadline@example.com', role: 'student' },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    await establish('login', { email: 'deadline@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+
+    // Failed logout, failed login, failed register, and early restore must NOT bypass the 300s deadline
+    await vi.advanceTimersByTimeAsync(60000);
+    await expect(logout()).rejects.toThrow();
+    await expect(establish('login', { email: 'bad@example.com', password: 'wrong' })).rejects.toThrow();
+    await expect(establish('register', { email: 'dup@example.com', password: 'password1234', fullName: 'Dup' })).rejects.toThrow();
+    await restore();
+    expect(refreshCalls).toBe(1);
+
+    // Advance to 290s total (< 300s deadline): still no refresh
+    await vi.advanceTimersByTimeAsync(230000);
+    expect(refreshCalls).toBe(1);
+
+    // Advance past 300s deadline: renewal fires
+    refreshMode = 'succeed';
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refreshCalls).toBe(2);
+    expect(authenticated()).toBe(true);
+  });
+
+  it('reconciles unacknowledged administrator decision network failures across applied, pending, and unavailable outcomes', async () => {
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com', 'pending');
+    const appB = makeApplicant('app-b', 'Bob Applicant', 'bob@example.com', 'pending');
+    const appC = makeApplicant('app-c', 'Carol Applicant', 'carol@example.com', 'pending');
+    let decisionACalls = 0;
+    let decisionBCalls = 0;
+    let decisionCCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/auth/admin/mentors?status=pending')) {
+          return Promise.resolve(Response.json({ applications: [appA, appB, appC], total: 3 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=alice')) {
+          return Promise.resolve(
+            Response.json({
+              applications: [{ ...appA, application: { ...appA.application, status: 'approved', delivery: 'sent' } }],
+              total: 1,
+            }),
+          );
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=bob')) {
+          return Promise.resolve(Response.json({ applications: [appB], total: 1 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=carol')) {
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision') {
+          decisionACalls += 1;
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        if (url === '/api/auth/admin/mentors/app-b/decision') {
+          decisionBCalls += 1;
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        if (url === '/api/auth/admin/mentors/app-c/decision') {
+          decisionCCalls += 1;
+          return Promise.reject(new TypeError('Failed to fetch'));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Alice Applicant');
+
+    // 1. Network drop where backend actually applied decision -> reconciled as approved without retrying mutation
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await screen.findByText(/Approved Alice Applicant \(alice@example\.com\)\. Verification email sent/i);
+    expect(decisionACalls).toBe(1);
+
+    // 2. Network drop where backend still reports pending -> preserves uncertainty
+    fireEvent.click(screen.getByRole('button', { name: /Bob Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await screen.findByText(/Decision request for Bob Applicant \(bob@example\.com\) failed to confirm a response/i);
+    expect(decisionBCalls).toBe(1);
+    expect((screen.getByRole('button', { name: /Approve application/i }) as HTMLButtonElement).disabled).toBe(true);
+
+    // 3. Network drop where reconciliation is unavailable -> shows lost connection uncertainty
+    fireEvent.click(screen.getByRole('button', { name: /Carol Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await screen.findByText(/Decision request for Carol Applicant \(carol@example\.com\) lost connection/i);
+    expect(decisionCCalls).toBe(1);
+  });
+
+  it('distinguishes unreadable or missing delivery bodies from confirmed delivery failure or rate-limiting', async () => {
+    const adminToken = createJwt('admin-1');
+    setAccessToken(adminToken);
+    saveStoredUser({
+      subject: 'admin-1',
+      fullName: 'Admin One',
+      firstName: 'Admin',
+      email: 'admin@example.com',
+      role: 'admin',
+      username: 'admin',
+      initials: 'AO',
+    });
+
+    const appA = makeApplicant('app-a', 'Alice Applicant', 'alice@example.com', 'pending');
+    const appB = makeApplicant('app-b', 'Bob Applicant', 'bob@example.com', 'approved');
+    let resendCount = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/auth/admin/mentors?status=pending')) {
+          return Promise.resolve(Response.json({ applications: [appA, appB], total: 2 }));
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=alice')) {
+          return Promise.resolve(
+            Response.json({
+              applications: [{ ...appA, application: { ...appA.application, status: 'approved' } }],
+              total: 1,
+            }),
+          );
+        }
+        if (url.startsWith('/api/auth/admin/mentors?status=&search=bob')) {
+          return Promise.resolve(Response.json({ applications: [appB], total: 1 }));
+        }
+        if (url === '/api/auth/admin/mentors/app-a/decision') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => Promise.reject(new SyntaxError('Unexpected EOF')),
+          } as unknown as Response);
+        }
+        if (url === '/api/auth/admin/mentors/app-b/resend') {
+          resendCount += 1;
+          if (resendCount === 1) {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.reject(new SyntaxError('Unexpected EOF')),
+            } as unknown as Response);
+          }
+          if (resendCount === 2) {
+            return Promise.resolve(Response.json({ delivery: 'limited' }));
+          }
+          return Promise.resolve(Response.json({ delivery: 'sent' }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter>
+        <MentorAdmin />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText('Alice Applicant');
+
+    // Unreadable approval response body -> delivery-unknown notice, NOT false delivery failure
+    fireEvent.click(screen.getByRole('button', { name: /Alice Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Approve application/i }));
+    await screen.findByText(/verification email delivery status could not be confirmed/i);
+    expect(screen.queryByText(/email delivery failed/i)).toBeNull();
+
+    // Unreadable resend response body -> status-unknown notice, NOT false failure or auto-resend
+    fireEvent.click(screen.getByRole('button', { name: /Bob Applicant/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Resend verification email/i }));
+    await screen.findByText(/Verification email status for Bob Applicant \(bob@example\.com\) could not be confirmed/i);
+    expect(resendCount).toBe(1);
+
+    // Rate-limited resend -> reports rate-limited while keeping persistent notice
+    fireEvent.click(screen.getByRole('button', { name: /Resend verification email/i }));
+    await screen.findByText(/email delivery was rate-limited/i);
+    expect(screen.getByText(/Verification email status for Bob Applicant \(bob@example\.com\) could not be confirmed/i)).toBeTruthy();
+
+    // Confirmed sent resend -> resolves Bob's persistent notice while preserving Alice's independent notice
+    fireEvent.click(screen.getByRole('button', { name: /Resend verification email/i }));
+    await screen.findByText(/Verification email resent to Bob Applicant/i);
+    expect(screen.queryByText(/Verification email status for Bob Applicant/i)).toBeNull();
+    expect(screen.getByText(/Approved Alice Applicant.*could not be confirmed/i)).toBeTruthy();
+  });
+
+  it('enforces Retry-After cooldown across access-token expiry without authorizing expired access and allows restoration after deadline', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-25T12:00:00.000Z'));
+    let refreshCalls = 0;
+    let refreshMode: '429' | 'succeed' = '429';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('student-expired-cooldown', 30),
+              user: { subject: 'student-expired-cooldown', fullName: 'Cooldown User', email: 'cool@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/refresh') {
+          refreshCalls += 1;
+          if (refreshMode === '429') {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: 'Rate limited' }), {
+                status: 429,
+                headers: { 'Retry-After': '120' },
+              }),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('student-expired-cooldown', 3600),
+              user: { subject: 'student-expired-cooldown', fullName: 'Cooldown User', email: 'cool@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') return Promise.resolve(Response.json({ ok: true }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    await establish('login', { email: 'cool@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+
+    // Token expires after 30s; at 40s another restore() is called -> must NOT bypass 120s cooldown
+    await vi.advanceTimersByTimeAsync(40000);
+    expect(authenticated()).toBe(false);
+    expect(getAccessToken()).toBeNull();
+    await restore();
+    expect(refreshCalls).toBe(1);
+    expect(authenticated()).toBe(false);
+    expect(getAccessToken()).toBeNull();
+
+    // Before 120s elapses (at 110s): still no premature refresh
+    await vi.advanceTimersByTimeAsync(70000);
+    expect(refreshCalls).toBe(1);
+
+    // At 120s deadline: scheduled restoration fires and restores session
+    refreshMode = 'succeed';
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refreshCalls).toBe(2);
+    expect(authenticated()).toBe(true);
+    expect(getAccessToken()).not.toBeNull();
   });
 });

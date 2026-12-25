@@ -298,9 +298,11 @@ export function MentorAdmin() {
     if (value === 'approved') {
       if (delivery === 'sent') {
         setApplicantNotice(targetId, `Approved ${label}. Verification email sent.`, false);
-      } else {
+      } else if (delivery === 'failed' || delivery === 'limited') {
         const deliveryIssue = delivery === 'limited' ? 'was rate-limited' : 'failed';
         setApplicantNotice(targetId, `Approved ${label}, but verification email delivery ${deliveryIssue}. Check mail configuration, then filter by "approved", select ${label}, and use "Resend verification email".`, true);
+      } else {
+        setApplicantNotice(targetId, `Approved ${label}, but verification email delivery status could not be confirmed. Refresh or filter by "approved", select ${label}, and use "Resend verification email" if needed.`, true);
       }
     } else {
       setApplicantNotice(targetId, `Rejected ${label}.`, false);
@@ -313,6 +315,10 @@ export function MentorAdmin() {
     });
     setSelectedId(current => (current === targetId ? null : current));
     setVersion(v => v + 1);
+  }
+
+  function isKnownDelivery(delivery: unknown): delivery is 'sent' | 'failed' | 'limited' {
+    return delivery === 'sent' || delivery === 'failed' || delivery === 'limited';
   }
 
   async function reconcileApplicantStatus(targetId: string, email: string, epoch: number): Promise<Application | null> {
@@ -393,42 +399,25 @@ export function MentorAdmin() {
       const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/decision`, { decision: value, reason: reasonText }, controller.signal);
       if (epoch !== subjectEpochRef.current) return;
       clearUncertainDecision(targetId);
-      applyDecisionOutcome(targetId, label, value, data.delivery);
-    } catch (e) {
-      if (epoch !== subjectEpochRef.current) return;
-      if (controller.signal.aborted && !timedOut) return;
-      if (timedOut) {
+      let resolvedDelivery = data.delivery;
+      if (value === 'approved' && !isKnownDelivery(resolvedDelivery)) {
         const reconciled = await reconcileApplicantStatus(targetId, target.email, epoch);
         if (epoch !== subjectEpochRef.current) return;
-        if (reconciled) {
-          if (reconciled.application.status === value) {
-            clearUncertainDecision(targetId);
-            applyDecisionOutcome(targetId, label, value, reconciled.application.delivery);
-            return;
-          }
-          if (reconciled.application.status === 'pending') {
-            setUncertainDecision(targetId, {
-              label,
-              email: target.email,
-              attemptedDecision: value,
-              message: `Decision request for ${label} timed out. The backend still reports pending, but the original request may still be in progress. Refresh application status before retrying.`,
-            });
-            setVersion(v => v + 1);
-            return;
-          }
-          clearUncertainDecision(targetId);
-          setActionError(`Could not update ${label}: Application was already ${reconciled.application.status}.`);
+        if (reconciled?.application.status === 'active') {
+          clearApplicantNotice(targetId);
+          setApplicantNotice(targetId, `${label} is already approved and verified.`, false);
+          setSelectedId(current => (current === targetId ? null : current));
           setVersion(v => v + 1);
           return;
         }
-        setUncertainDecision(targetId, {
-          label,
-          email: target.email,
-          attemptedDecision: value,
-          message: `Decision request for ${label} timed out and the current status could not be confirmed. Refresh application status before trying again.`,
-        });
-        return;
+        if (reconciled && isKnownDelivery(reconciled.application.delivery)) {
+          resolvedDelivery = reconciled.application.delivery;
+        }
       }
+      applyDecisionOutcome(targetId, label, value, resolvedDelivery);
+    } catch (e) {
+      if (epoch !== subjectEpochRef.current) return;
+      if (controller.signal.aborted && !timedOut) return;
       if (e instanceof ApiError && e.status === 409) {
         const reconciled = await reconcileApplicantStatus(targetId, target.email, epoch);
         if (epoch !== subjectEpochRef.current) return;
@@ -441,6 +430,47 @@ export function MentorAdmin() {
           setVersion(v => v + 1);
           return;
         }
+        setActionError(`Could not update ${label}: ${messageOf(e)}`);
+        return;
+      }
+      const isAmbiguousOutcome = timedOut || !(e instanceof ApiError) || e.status >= 500;
+      if (isAmbiguousOutcome) {
+        const reconciled = await reconcileApplicantStatus(targetId, target.email, epoch);
+        if (epoch !== subjectEpochRef.current) return;
+        if (reconciled) {
+          if (reconciled.application.status === value) {
+            clearUncertainDecision(targetId);
+            applyDecisionOutcome(targetId, label, value, reconciled.application.delivery);
+            return;
+          }
+          if (reconciled.application.status === 'pending') {
+            const reasonPrefix = timedOut
+              ? `Decision request for ${label} timed out.`
+              : `Decision request for ${label} failed to confirm a response.`;
+            setUncertainDecision(targetId, {
+              label,
+              email: target.email,
+              attemptedDecision: value,
+              message: `${reasonPrefix} The backend still reports pending, but the original request may still be in progress. Refresh application status before retrying.`,
+            });
+            setVersion(v => v + 1);
+            return;
+          }
+          clearUncertainDecision(targetId);
+          setActionError(`Could not update ${label}: Application was already ${reconciled.application.status}.`);
+          setVersion(v => v + 1);
+          return;
+        }
+        const unknownPrefix = timedOut
+          ? `Decision request for ${label} timed out`
+          : `Decision request for ${label} lost connection`;
+        setUncertainDecision(targetId, {
+          label,
+          email: target.email,
+          attemptedDecision: value,
+          message: `${unknownPrefix} and the current status could not be confirmed. Refresh application status before trying again.`,
+        });
+        return;
       }
       setActionError(`Could not update ${label}: ${messageOf(e)}`);
     } finally {
@@ -500,24 +530,49 @@ export function MentorAdmin() {
     if (resendingRef.current.has(targetId) || decidingRef.current.has(targetId)) return;
     const epoch = subjectEpochRef.current;
     const label = applicantLabel(target);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
+    activeControllersRef.current.add(controller);
     resendingRef.current.add(targetId);
     setResendingIds(prev => withSetItem(prev, targetId, true));
     setActionError('');
     clearTransientApplicantNotice(targetId);
     try {
-      const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/resend`, {});
+      const data = await api(`admin/mentors/${encodeURIComponent(targetId)}/resend`, {}, controller.signal);
       if (epoch !== subjectEpochRef.current) return;
-      if (data?.delivery !== 'sent') {
-        const deliveryIssue = data?.delivery === 'limited' ? 'was rate-limited' : 'failed';
+      let resolvedDelivery = data?.delivery;
+      if (!isKnownDelivery(resolvedDelivery)) {
+        const reconciled = await reconcileApplicantStatus(targetId, target.email, epoch);
+        if (epoch !== subjectEpochRef.current) return;
+        if (reconciled?.application.status === 'active') {
+          setApplicantNotice(targetId, `Verification email resent to ${label}.`, false);
+          setVersion(v => v + 1);
+          return;
+        }
+        if (reconciled && isKnownDelivery(reconciled.application.delivery)) {
+          resolvedDelivery = reconciled.application.delivery;
+        }
+      }
+      if (resolvedDelivery === 'sent') {
+        setApplicantNotice(targetId, `Verification email resent to ${label}.`, false);
+        setVersion(v => v + 1);
+        return;
+      }
+      if (resolvedDelivery === 'failed' || resolvedDelivery === 'limited') {
+        const deliveryIssue = resolvedDelivery === 'limited' ? 'was rate-limited' : 'failed';
         setActionError(`Could not resend verification email to ${label}: email delivery ${deliveryIssue}.`);
         return;
       }
-      setApplicantNotice(targetId, `Verification email resent to ${label}.`, false);
-      setVersion(v => v + 1);
+      setApplicantNotice(targetId, `Verification email status for ${label} could not be confirmed. Check status or use "Resend verification email" if needed.`, true);
     } catch (e) {
+      if (controller.signal.aborted && epoch !== subjectEpochRef.current) return;
       if (epoch !== subjectEpochRef.current) return;
       setActionError(`Could not resend verification email to ${label}: ${messageOf(e)}`);
     } finally {
+      window.clearTimeout(timeoutId);
+      activeControllersRef.current.delete(controller);
       if (epoch === subjectEpochRef.current) {
         resendingRef.current.delete(targetId);
         setResendingIds(prev => withSetItem(prev, targetId, false));
