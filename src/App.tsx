@@ -40,19 +40,10 @@ function ArenaFeature({ leaderboard = false }: { leaderboard?: boolean }) {
   );
 }
 
-export function App() {
+export function AppRoutes() {
   return (
-    <MotionConfig reducedMotion="user">
-      <BrowserRouter>
-        <ScrollToTop />
-        <Toaster
-          position="bottom-right"
-          richColors
-          closeButton
-          toastOptions={{ style: { fontFamily: 'Inter, sans-serif' } }}
-        />
-        <Routes>
-          {/* Main App Layout Shell */}
+    <Routes>
+      {/* Main App Layout Shell */}
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
@@ -116,6 +107,21 @@ export function App() {
           </Route>
           </Route>
         </Routes>
+  );
+}
+
+export function App() {
+  return (
+    <MotionConfig reducedMotion="user">
+      <BrowserRouter>
+        <ScrollToTop />
+        <Toaster
+          position="bottom-right"
+          richColors
+          closeButton
+          toastOptions={{ style: { fontFamily: 'Inter, sans-serif' } }}
+        />
+        <AppRoutes />
       </BrowserRouter>
     </MotionConfig>
   );

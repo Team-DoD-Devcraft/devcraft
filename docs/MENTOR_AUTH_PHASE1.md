@@ -28,10 +28,18 @@ Central Auth owns the account IDs, roles, password sign-in, session issuance and
 | `/mentor` | Temporary protected account page for approved, verified Central Auth mentors. Displays verified account status without a direct Mentor Hub handoff link. |
 | `/dashboard`, `/arena/*`, `/leaderboard/*` | Launchpad, Debug Arena and leaderboard retain the feature's student-role guard. |
 | `/mentorship/*`, `/guided/*`, `/theory-dojo/*`, `/blogs/*`, `/community/*` | Incoming develop routes and access behavior. Mentor Hub, availability, pricing, sessions, student mentorship and AI Mentor stay under their original module. |
-| `/admin/mentors`, `/mentor/register`, `/mentor/profile/setup`, `/signup?type=mentor` | Incoming develop's separate application, invitation, review and profile flow. |
+| `/admin/mentors`, `/mentor/register`, `/signup?type=mentor` | Retired legacy mentor registration and approval routes; redirected to Central Auth (`/admin/central-auth/mentors` and `/mentor/signup`). |
+| `/mentor/profile/setup` | Preserved mentor profile setup page. |
 | `/auth/callback` | Incoming OAuth UI and callback are preserved, with mentor role redirect protection matching `/login`. Live provider sign-in requires the corresponding backend endpoints. |
 
-The two mentor workflows coexist at separate routes. The upstream application and invitation flow uses a separate service and does not grant a Central Auth role or satisfy its approval and OTP requirements. Coordinate which entry point to publish and how the existing service should integrate with Central Auth before consolidating the flows.
+### Intentional retirement of the legacy mentor authentication workflow
+
+DevCraft is an unreleased university project under active development with development/test accounts rather than real production users. With explicit authorization from the team member who implemented the previous mentor authentication and invitation-based email verification workflow, that legacy authentication flow has been intentionally retired in favor of Central Auth as the single authentication system for students, mentors, and administrators:
+
+- `/signup` retains Student and Mentor account type selection; selecting Mentor or visiting `/signup?type=mentor` redirects to `/mentor/signup`.
+- `/mentor/register` (legacy invitation-token registration) redirects to `/mentor/signup` so no second independent registration workflow remains exposed.
+- `/admin/mentors` (legacy administrator approval UI) redirects to `/admin/central-auth/mentors`, enforcing Central Auth authentication and `admin` role guards.
+- Verified mentors continue to land on `/mentor`; direct handoff to Mentor Hub remains disabled until its owner implements Central Auth JWT identity mapping and backend ownership authorization.
 
 ## Contracts and migration still required
 
