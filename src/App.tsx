@@ -5,8 +5,6 @@ import {
   Login,
   Signup,
   ForgotPassword,
-  AdminMentorApprovals,
-  MentorRegister,
   MentorProfileSetup,
   AuthCallback,
 } from './modules/landing';
@@ -60,8 +58,8 @@ export function App() {
           <Route path="/signup" element={<Signup />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/auth/callback" element={<AuthCallback />} />
-          <Route path="/admin/mentors" element={<AdminMentorApprovals />} />
-          <Route path="/mentor/register" element={<MentorRegister />} />
+          <Route path="/admin/mentors" element={<Navigate to="/admin/central-auth/mentors" replace />} />
+          <Route path="/mentor/register" element={<Navigate to="/mentor/signup" replace />} />
           <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
           <Route path="/mentor/signup" element={<MentorSignup />} />
           <Route path="/mentor/confirmation" element={<MentorConfirmation />} />
