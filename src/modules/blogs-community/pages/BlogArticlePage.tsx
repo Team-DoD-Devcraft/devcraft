@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
@@ -11,12 +11,13 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { BlogArticle } from '../data/blogs';
-import { articleDetails } from '../data/articleDetails';
-import { findBlogArticle, listBlogArticles, listSavedBlogIds, setBlogSaved } from '../services/blogService';
+import { getPublishedBlogArticle, getRelatedBlogArticles, listSavedBlogIds, setBlogSaved } from '../services/blogService';
+import { BlogApiError } from '../services/blogApi';
 
 function ArticleArtwork({ article }: { article: BlogArticle }) {
   return (
     <div className={`relative isolate h-56 overflow-hidden rounded-2xl bg-gradient-to-br ${article.accent} sm:h-80`} aria-hidden="true">
+      {article.coverImage && <img src={article.coverImage} alt="" className="absolute inset-0 h-full w-full object-cover" />}
       <div className="absolute inset-0 bg-grid opacity-50" />
       <div className="absolute -right-12 -top-20 h-72 w-72 rounded-full border border-white/30" />
       <div className="absolute -right-3 -top-10 h-52 w-52 rounded-full border border-white/25" />
@@ -32,20 +33,60 @@ function ArticleArtwork({ article }: { article: BlogArticle }) {
 
 export function BlogArticlePage() {
   const { slug = '' } = useParams();
-  const [articles] = useState<BlogArticle[]>(listBlogArticles);
-  const article = findBlogArticle(slug) ?? articles.find((item) => item.slug === slug);
+  const [article, setArticle] = useState<BlogArticle | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<BlogApiError | Error | null>(null);
+  const [relatedArticles, setRelatedArticles] = useState<BlogArticle[]>([]);
+  const [retry, setRetry] = useState(0);
   const [savedIds, setSavedIds] = useState<string[]>(listSavedBlogIds);
 
-  if (!article) return <Navigate to="/blogs" replace />;
+  useEffect(() => {
+    const controller = new AbortController();
+    setArticle(null);
+    setError(null);
+    setLoading(true);
+
+    void getPublishedBlogArticle(slug, controller.signal)
+      .then((result) => {
+        setArticle(result);
+        void getRelatedBlogArticles(slug, controller.signal).then(setRelatedArticles).catch(() => setRelatedArticles([]));
+      })
+      .catch((requestError: unknown) => {
+        if (requestError instanceof Error && requestError.name === 'AbortError') return;
+        setError(requestError instanceof Error ? requestError : new Error('Could not load this article.'));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [slug, retry]);
+
+  if (loading) {
+    return <div role="status" className="mx-auto w-full max-w-5xl rounded-2xl border border-line bg-white px-6 py-14 text-center text-sm text-muted">Loading article…</div>;
+  }
+
+  if (error || !article) {
+    const notFound = error instanceof BlogApiError && error.status === 404;
+    return (
+      <div className="mx-auto w-full max-w-5xl rounded-2xl border border-dashed border-line bg-white px-6 py-14 text-center">
+        <h1 className="text-xl font-bold text-ink-900">{notFound ? 'Article not found' : 'Article could not be loaded'}</h1>
+        <p role={notFound ? undefined : 'alert'} className="mt-2 text-sm text-muted">
+          {notFound ? 'This published article may have been removed or is no longer available.' : error?.message || 'The requested article is unavailable.'}
+        </p>
+        {!notFound && <button type="button" onClick={() => setRetry((value) => value + 1)} className="mt-4 rounded-xl bg-brand px-4 py-2 text-sm font-semibold text-white hover:bg-brand-hover">Try again</button>}
+        <div><Link to="/blogs" className="mt-5 inline-flex items-center gap-2 text-sm font-semibold text-brand hover:text-brand-hover"><ArrowLeftIcon className="h-4 w-4" /> Back to Explore Blogs</Link></div>
+      </div>
+    );
+  }
 
   const isSaved = savedIds.includes(article.id);
-  const sections = articleDetails[article.slug] ?? [];
-  const relatedArticles = articles.filter((item) => item.id !== article.id && item.category === article.category).slice(0, 2);
+  const contentParagraphs = article.content?.split(/\n{2,}/).map((paragraph) => paragraph.trim()).filter(Boolean) ?? [];
 
   const toggleSaved = () => {
-    const nextSaved = setBlogSaved(article.id, !isSaved);
-    setSavedIds(nextSaved);
-    toast.success(isSaved ? 'Article removed from saved' : 'Article saved');
+    const next = setBlogSaved(article.id, !isSaved);
+    setSavedIds(next);
+    toast.success(isSaved ? 'Article removed from this browser' : 'Article saved in this browser');
   };
 
   const copyArticleLink = async () => {
@@ -80,8 +121,8 @@ export function BlogArticlePage() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-xs text-muted">
-            <span className="inline-flex items-center gap-1.5"><Clock3Icon className="h-4 w-4" /> {article.readMinutes} min read</span>
-            <span className="inline-flex items-center gap-1.5"><EyeIcon className="h-4 w-4" /> {article.reads.toLocaleString()} reads</span>
+            {article.readMinutes > 0 && <span className="inline-flex items-center gap-1.5"><Clock3Icon className="h-4 w-4" /> {article.readMinutes} min read</span>}
+            <span className="inline-flex items-center gap-1.5"><EyeIcon className="h-4 w-4" /> Reads not tracked</span>
             <button type="button" onClick={toggleSaved} aria-pressed={isSaved} className="inline-flex h-9 items-center gap-2 rounded-lg border border-line bg-white px-3 font-semibold text-ink-700 transition hover:border-brand hover:text-brand focus:outline-none focus-visible:ring-2 focus-visible:ring-brand">
               <BookmarkIcon className="h-4 w-4" fill={isSaved ? 'currentColor' : 'none'} /> {isSaved ? 'Saved' : 'Save'}
             </button>
@@ -97,24 +138,9 @@ export function BlogArticlePage() {
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_250px]">
         <article className="min-w-0 space-y-8">
           <p className="border-l-4 border-brand pl-5 text-lg leading-8 text-ink-700">{article.summary}</p>
-          {article.content && article.content.split(/\n{2,}/).map((paragraph, index) => (
+          {contentParagraphs.length ? contentParagraphs.map((paragraph, index) => (
             <p key={`${index}-${paragraph.slice(0, 16)}`} className="text-base leading-8 text-ink-600">{paragraph}</p>
-          ))}
-          {sections.map((section, index) => (
-            <section key={section.heading} className="space-y-3">
-              <h2 className="text-2xl font-bold tracking-tight text-ink-900">{section.heading}</h2>
-              {section.paragraphs.map((paragraph) => <p key={paragraph} className="text-base leading-8 text-ink-600">{paragraph}</p>)}
-              {section.bullets && (
-                <ul className="list-disc space-y-2 pl-6 text-base leading-7 text-ink-600 marker:text-brand">
-                  {section.bullets.map((bullet) => <li key={bullet}>{bullet}</li>)}
-                </ul>
-              )}
-              {section.code && (
-                <pre className="overflow-x-auto rounded-2xl bg-navy-900 p-5 text-sm leading-7 text-emerald-100"><code>{section.code}</code></pre>
-              )}
-              {index === 0 && <div className="h-px bg-line" />}
-            </section>
-          ))}
+          )) : <p className="text-base leading-8 text-muted">This article does not include body content.</p>}
           <div className="rounded-2xl border border-brand/15 bg-brand-50 p-5 sm:p-6">
             <h2 className="text-lg font-bold text-ink-900">Keep learning</h2>
             <p className="mt-1 text-sm leading-6 text-muted">Browse more community articles and save the ones you want to revisit.</p>
@@ -122,6 +148,10 @@ export function BlogArticlePage() {
               Explore more articles <ArrowUpRightIcon className="h-4 w-4" />
             </Link>
           </div>
+          {relatedArticles.length > 0 && <section aria-label="Related articles" className="space-y-3">
+            <h2 className="text-xl font-bold text-ink-900">Related articles</h2>
+            {relatedArticles.map((related) => <Link key={related.id} to={`/blogs/${related.slug}`} className="block rounded-xl border border-line bg-white p-4 text-sm font-semibold text-ink-800 hover:border-brand hover:text-brand">{related.title}<span className="mt-1 block text-xs font-normal text-muted">{related.category} · {related.author}</span></Link>)}
+          </section>}
         </article>
 
         <aside className="h-fit rounded-2xl border border-line bg-white p-5 shadow-sm">
@@ -134,18 +164,6 @@ export function BlogArticlePage() {
             </div>
           </div>
           <p className="mt-4 text-sm leading-6 text-muted">A DevCraft community author sharing practical ideas and lessons with fellow developers.</p>
-          {relatedArticles.length > 0 && (
-            <div className="mt-6 border-t border-line pt-5">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-muted">More in {article.category}</h3>
-              <ul className="mt-3 space-y-3">
-                {relatedArticles.map((related) => (
-                  <li key={related.id}>
-                    <Link to={`/blogs/${related.slug}`} className="text-sm font-semibold leading-5 text-ink-800 hover:text-brand">{related.title}</Link>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </aside>
       </div>
     </div>
