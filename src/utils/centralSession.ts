@@ -1,10 +1,117 @@
-import { clearStoredUser, saveStoredUser } from "./auth";
-import { getAccessToken, setAccessToken } from "./accessToken";
+import { clearStoredUser, getStoredUser, saveStoredUser, type UserRole } from "./auth";
+import {
+  clearAccessToken,
+  getAccessToken,
+  getAccessTokenExpiresAt,
+  getAccessTokenSubject,
+  setAccessToken,
+} from "./accessToken";
 
+const AUTH_REQUEST_TIMEOUT_MS = 15000;
+const REFRESH_INTERVAL_MS = 240000;
+const REFRESH_LEAD_MS = 30000;
+const MIN_REFRESH_DELAY_MS = 1000;
+const TRANSIENT_RETRY_MIN_MS = 5000;
+const MAX_REFRESH_DELAY_MS = 2_147_483_647;
 let verifiedToken: string | null = null;
 let refreshTimer: number | undefined;
+let refreshNotBeforeMs = 0;
+let refreshNotBeforeSessionKey: string | null = null;
+
+function clearRefreshCooldown() {
+  refreshNotBeforeMs = 0;
+  refreshNotBeforeSessionKey = null;
+}
+
+class AuthRequestError extends Error {
+  readonly transient: boolean;
+  readonly retryAfterMs?: number;
+  constructor(message: string, transient = false, retryAfterMs?: number) {
+    super(message);
+    this.transient = transient;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds)
+      ? Math.min(seconds * 1000, MAX_REFRESH_DELAY_MS)
+      : MAX_REFRESH_DELAY_MS;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) return undefined;
+  return Math.min(Math.max(0, timestamp - Date.now()), MAX_REFRESH_DELAY_MS);
+}
+
+function isTransientAuthError(err: unknown): boolean {
+  return (
+    (err instanceof AuthRequestError && err.transient) ||
+    (err instanceof Error &&
+      (err as { transient?: boolean }).transient === true)
+  );
+}
+
+function scheduleRefresh(minDelayMs = MIN_REFRESH_DELAY_MS) {
+  window.clearTimeout(refreshTimer);
+  if (
+    refreshNotBeforeSessionKey &&
+    refreshNotBeforeSessionKey !== verifiedToken
+  ) {
+    clearRefreshCooldown();
+  }
+  const cooldownRemainingMs =
+    refreshNotBeforeSessionKey === verifiedToken
+      ? Math.max(0, refreshNotBeforeMs - Date.now())
+      : 0;
+  if (cooldownRemainingMs <= 0 && refreshNotBeforeSessionKey === verifiedToken) {
+    clearRefreshCooldown();
+  }
+  const expiresAtMs = getAccessTokenExpiresAt();
+  const remainingMs = expiresAtMs ? expiresAtMs - Date.now() : 0;
+  if (remainingMs <= 0 && cooldownRemainingMs <= 0) return;
+  let baseDelay = 0;
+  if (remainingMs > 0) {
+    const boundedMin = Math.min(
+      minDelayMs,
+      Math.max(MIN_REFRESH_DELAY_MS, Math.floor(remainingMs / 2)),
+    );
+    baseDelay = Math.min(
+      REFRESH_INTERVAL_MS,
+      Math.max(boundedMin, remainingMs - REFRESH_LEAD_MS),
+    );
+  }
+  const delay =
+    cooldownRemainingMs > 0
+      ? Math.min(Math.max(baseDelay, cooldownRemainingMs), MAX_REFRESH_DELAY_MS)
+      : baseDelay;
+  refreshTimer = window.setTimeout(() => {
+    void restore();
+  }, delay);
+}
 export function authenticated() {
-  return !!verifiedToken && getAccessToken() === verifiedToken;
+  const subject = getAccessTokenSubject();
+  return (
+    !!verifiedToken &&
+    getAccessToken() === verifiedToken &&
+    !!subject &&
+    getStoredUser().subject === subject
+  );
+}
+export function roleHome(role?: UserRole) {
+  if (role === "mentor") return "/mentor";
+  if (role === "admin") return "/admin/central-auth/mentors";
+  return role === "student" ? "/dashboard" : "/login";
+}
+export function resolvePostAuthRedirect(
+  destination: string,
+  role?: UserRole,
+): string {
+  if (role === "mentor") return roleHome("mentor");
+  return destination === "/dashboard" ? roleHome(role) : destination;
 }
 export function safeRedirect(value: string | null) {
   if (
@@ -19,64 +126,240 @@ export function safeRedirect(value: string | null) {
     ? url.pathname + url.search + url.hash
     : "/dashboard";
 }
-async function request(action: string, body: object) {
+async function readJsonWithSignal(response: Response, signal: AbortSignal) {
+  if (signal.aborted) {
+    throw new AuthRequestError(
+      "Authentication request timed out. Please try again.",
+      true,
+    );
+  }
+  return new Promise<unknown>((resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        new AuthRequestError(
+          "Authentication request timed out. Please try again.",
+          true,
+        ),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    response
+      .json()
+      .then(
+        (data) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(data);
+        },
+        (err) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(err);
+        },
+      );
+  });
+}
+async function request(action: string, body: object, signal: AbortSignal) {
   const response = await fetch("/api/auth/" + action, {
     method: "POST",
     credentials: "same-origin",
+    signal,
     headers: { "Content-Type": "application/json", "X-DevCraft-Request": "1" },
     body: JSON.stringify(body),
+  }).catch((err: unknown) => {
+    if (signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      return Promise.reject(
+        new AuthRequestError(
+          "Authentication request timed out. Please try again.",
+          true,
+        ),
+      );
+    }
+    if (err instanceof Error) {
+      return Promise.reject(Object.assign(err, { transient: true }));
+    }
+    return Promise.reject(new AuthRequestError("Network error.", true));
   });
-  if (!response.ok)
-    throw new Error(
+  if (action === "login" && response.status === 403) {
+    const data = (await readJsonWithSignal(response, signal).catch((err) => {
+      if (signal.aborted) throw err;
+      return {};
+    })) as {
+      status?: string;
+      reason?: string;
+    };
+    throw new AuthRequestError(
+      data.status === "pending"
+        ? "Your mentor application is pending administrator review."
+        : data.status === "rejected"
+          ? "Application rejected: " +
+            (data.reason || "Contact the administrator.")
+          : data.status === "approved"
+            ? "Your application is approved. Verify your email before logging in."
+            : "Access denied.",
+      false,
+    );
+  }
+  if (!response.ok) {
+    const retryAfterMs =
+      response.status === 429
+        ? parseRetryAfterMs(response.headers.get("Retry-After"))
+        : undefined;
+    throw new AuthRequestError(
       response.status === 401
         ? "Invalid credentials or expired session."
         : response.status === 409
           ? "An account already uses this email."
           : "Authentication request failed. Please try again.",
+      response.status >= 500 || response.status === 429,
+      retryAfterMs,
     );
+  }
   return response;
 }
+let fallbackLock: Promise<void> = Promise.resolve();
 async function serialize(work: () => Promise<void>): Promise<void> {
-  await navigator.locks.request("devcraft-central-session", work);
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    await navigator.locks.request("devcraft-central-session", work);
+    return;
+  }
+  const run = fallbackLock.then(work, work);
+  fallbackLock = run.catch(() => undefined);
+  await run;
 }
+let sessionEpoch = 0;
 export function establish(
   action: "login" | "register" | "refresh",
   body: object = {},
 ) {
+  const epoch = action === "refresh" ? sessionEpoch : ++sessionEpoch;
   return serialize(async () => {
-    const response = await request(action, body);
-    const { accessToken, user } = await response.json();
-    const parts = user.fullName.split(/\s+/);
-    if (action !== "refresh")
-      localStorage.setItem("devcraft_login", String(Date.now()));
-    verifiedToken = accessToken;
-    setAccessToken(accessToken);
-    saveStoredUser({
-      subject: user.subject,
-      fullName: user.fullName,
-      email: user.email,
-      role: user.role,
-      title: user.title,
-      skills: user.skills,
-      firstName: parts[0],
-      username: user.email.split("@")[0],
-      initials: parts
-        .map((s: string) => s[0])
-        .slice(0, 2)
-        .join("")
-        .toUpperCase(),
-    });
-    window.clearTimeout(refreshTimer);
-    refreshTimer = window.setTimeout(() => {
-      void restore();
-    }, 240000);
+    if (epoch !== sessionEpoch) {
+      throw new Error("Authentication request was superseded.");
+    }
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, AUTH_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await request(action, body, controller.signal);
+      const rawPayload = await readJsonWithSignal(response, controller.signal).catch(
+        (err) => {
+          if (controller.signal.aborted) throw err;
+          if (err instanceof SyntaxError) return null;
+          throw new AuthRequestError(
+            "Authentication response was interrupted. Please try again.",
+            true,
+          );
+        },
+      );
+      if (epoch !== sessionEpoch) {
+        throw new Error("Authentication request was superseded.");
+      }
+      const payload = rawPayload as {
+        accessToken?: unknown;
+        user?: {
+          subject?: unknown;
+          fullName?: unknown;
+          email?: unknown;
+          role?: UserRole;
+          title?: string;
+          skills?: string[];
+        } | null;
+      } | null;
+      const accessToken =
+        payload && typeof payload.accessToken === "string"
+          ? payload.accessToken
+          : "";
+      const user = payload && typeof payload.user === "object" ? payload.user : null;
+      if (
+        !accessToken ||
+        !user ||
+        typeof user.subject !== "string" ||
+        !user.subject ||
+        typeof user.fullName !== "string" ||
+        !user.fullName.trim() ||
+        typeof user.email !== "string" ||
+        !user.email.includes("@")
+      ) {
+        throw new Error("Invalid authentication session response.");
+      }
+      const parts = user.fullName.trim().split(/\s+/);
+      if (action !== "refresh")
+        localStorage.setItem("devcraft_login", String(Date.now()));
+      verifiedToken = accessToken;
+      saveStoredUser({
+        subject: user.subject,
+        fullName: user.fullName,
+        email: user.email,
+        role: user.role,
+        title: user.title,
+        skills: user.skills,
+        firstName: parts[0],
+        username: user.email.split("@")[0],
+        initials: parts
+          .map((s: string) => s[0])
+          .slice(0, 2)
+          .join("")
+          .toUpperCase(),
+      });
+      setAccessToken(accessToken);
+      if (
+        getAccessToken() !== accessToken ||
+        getAccessTokenSubject() !== user.subject
+      ) {
+        verifiedToken = null;
+        clearRefreshCooldown();
+        clearStoredUser();
+        throw new Error("Invalid or mismatched authentication token.");
+      }
+      clearRefreshCooldown();
+      scheduleRefresh();
+    } catch (err) {
+      if (action !== "refresh" && epoch === sessionEpoch && authenticated()) {
+        scheduleRefresh();
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
   });
 }
 let restoring: Promise<void> | undefined;
 export function restore() {
-  return (restoring ??= establish("refresh")
-    .catch(() => {
+  if (restoring) return restoring;
+  if (
+    refreshNotBeforeSessionKey &&
+    refreshNotBeforeSessionKey === verifiedToken &&
+    refreshNotBeforeMs > Date.now()
+  ) {
+    scheduleRefresh(TRANSIENT_RETRY_MIN_MS);
+    return Promise.resolve();
+  }
+  const epoch = sessionEpoch;
+  return (restoring = establish("refresh")
+    .catch((err) => {
+      if (epoch !== sessionEpoch) return;
+      if (isTransientAuthError(err) && authenticated()) {
+        if (
+          err instanceof AuthRequestError &&
+          typeof err.retryAfterMs === "number" &&
+          Number.isFinite(err.retryAfterMs) &&
+          err.retryAfterMs > 0
+        ) {
+          const deadline =
+            Date.now() + Math.min(err.retryAfterMs, MAX_REFRESH_DELAY_MS);
+          const previousDeadline =
+            refreshNotBeforeSessionKey === verifiedToken
+              ? refreshNotBeforeMs
+              : 0;
+          refreshNotBeforeMs = Math.max(previousDeadline, deadline);
+          refreshNotBeforeSessionKey = verifiedToken;
+        }
+        scheduleRefresh(TRANSIENT_RETRY_MIN_MS);
+        return;
+      }
+      window.clearTimeout(refreshTimer);
       verifiedToken = null;
+      clearRefreshCooldown();
       clearStoredUser();
     })
     .finally(() => {
@@ -84,13 +367,32 @@ export function restore() {
     }));
 }
 export function logout() {
-  if (!verifiedToken) clearStoredUser();
-  return serialize(async () => {
-    await request("logout", {});
-    window.clearTimeout(refreshTimer);
-    verifiedToken = null;
+  const epoch = ++sessionEpoch;
+  if (!verifiedToken) {
+    clearRefreshCooldown();
     clearStoredUser();
-    localStorage.setItem("devcraft_logout", String(Date.now()));
+  }
+  return serialize(async () => {
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, AUTH_REQUEST_TIMEOUT_MS);
+    try {
+      await request("logout", {}, controller.signal);
+      window.clearTimeout(refreshTimer);
+      verifiedToken = null;
+      clearRefreshCooldown();
+      clearAccessToken();
+      clearStoredUser();
+      localStorage.setItem("devcraft_logout", String(Date.now()));
+    } catch (err) {
+      if (epoch === sessionEpoch && authenticated()) {
+        scheduleRefresh();
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timeoutId);
+    }
   });
 }
 window.addEventListener("storage", (event) => {
@@ -98,8 +400,10 @@ window.addEventListener("storage", (event) => {
     void restore();
   }
   if (event.key === "devcraft_logout") {
+    sessionEpoch += 1;
     window.clearTimeout(refreshTimer);
     verifiedToken = null;
+    clearRefreshCooldown();
     clearStoredUser();
   }
 });

@@ -1,3 +1,4 @@
+import { MentorSignup, MentorConfirmation, MentorVerify, MentorHome, MentorAdmin, RoleRoute } from './modules/landing/pages/MentorOnboarding';
 import { AuthenticatedRoute } from './components/layout/AuthenticatedRoute';
 import {
   Landing,
@@ -62,13 +63,21 @@ export function App() {
           <Route path="/admin/mentors" element={<AdminMentorApprovals />} />
           <Route path="/mentor/register" element={<MentorRegister />} />
           <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
+          <Route path="/mentor/signup" element={<MentorSignup />} />
+          <Route path="/mentor/confirmation" element={<MentorConfirmation />} />
+          <Route path="/mentor/verify" element={<MentorVerify />} />
           <Route element={<AuthenticatedRoute />}>
+          <Route element={<RoleRoute role="mentor" />}><Route path="/mentor" element={<MentorHome />} /></Route>
+          <Route element={<RoleRoute role="admin" />}><Route path="/admin/central-auth/mentors" element={<MentorAdmin />} /></Route>
           <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
           <Route element={<AppShell />}>
-            {/* Dashboard / Launchpad */}
-
-            <Route path="/dashboard" element={<LaunchpadDashboard />} />
-            <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
+            <Route element={<RoleRoute role="student" />}>
+              <Route path="/dashboard" element={<LaunchpadDashboard />} />
+              <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/arena/*" element={<ArenaFeature />} />
+              <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
+              <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
+            </Route>
 
             {/* Feature 01: Guided Coding Workspace */}
             <Route
@@ -95,9 +104,6 @@ export function App() {
             <Route path="/theory-dojo/*" element={<TheoryDojoRoutes />} />
 
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
-            <Route path="/arena/*" element={<ArenaFeature />} />
-            <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
-            <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community/*" element={<ComingSoon />} />
             <Route path="/mentorship/*" element={<MentorshipRoutes />} />

@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { AlertCircleIcon, Loader2Icon } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
-import { authenticated, restore, safeRedirect } from "../../../utils/centralSession";
+import { authenticated, resolvePostAuthRedirect, restore, safeRedirect } from "../../../utils/centralSession";
+import { getStoredUser } from "../../../utils/auth";
 
 export function AuthCallback() {
   const navigate = useNavigate();
@@ -21,7 +22,7 @@ export function AuthCallback() {
       .then(() => {
         if (!active) return;
         if (authenticated()) {
-          navigate(destination, { replace: true });
+          navigate(resolvePostAuthRedirect(destination, getStoredUser().role), { replace: true });
         } else {
           setError("Could not complete sign-in session. Please try logging in again.");
         }

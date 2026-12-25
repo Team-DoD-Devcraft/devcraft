@@ -32,6 +32,11 @@ export function getAccessToken(): string | null {
   return token && expiresAt(token) > Date.now() ? token : null;
 }
 
+export function getAccessTokenExpiresAt(): number {
+  const token = getAccessToken();
+  return token ? expiresAt(token) : 0;
+}
+
 export function getAccessTokenSubject(): string | null {
   const token = getAccessToken();
   const subject = token ? readClaims(token)?.sub : null;

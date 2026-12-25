@@ -9,7 +9,9 @@ import {
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
 import { OAuthButtons } from "../components/OAuthButtons";
-import { establish, safeRedirect } from "../../../utils/centralSession";
+import { establish, resolvePostAuthRedirect, safeRedirect } from "../../../utils/centralSession";
+
+import { getStoredUser } from "../../../utils/auth";
 
 export function Login() {
   const navigate = useNavigate();
@@ -25,7 +27,8 @@ export function Login() {
     event.preventDefault();
     try {
       await establish("login", { email, password });
-      navigate(destination, { replace: true });
+      const role = getStoredUser().role;
+      navigate(resolvePostAuthRedirect(destination, role), { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed.");
     }
@@ -49,7 +52,8 @@ export function Login() {
           role="alert"
           className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600"
         >
-          {error}
+          {error}{" "}
+          <Link className="underline" to="/mentor/verify">Mentor email verification</Link>
         </p>
       )}
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -131,6 +135,10 @@ export function Login() {
           className="font-semibold text-brand hover:underline"
         >
           Create account
+        </Link>
+        {" · "}
+        <Link to="/mentor/signup" className="font-semibold text-brand hover:underline">
+          Apply as a mentor through Central Auth
         </Link>
       </p>
     </AuthLayout>

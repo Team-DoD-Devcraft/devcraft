@@ -23,6 +23,11 @@ export const DEFAULT_USER: DevCraftUser = {
 };
 let profile: DevCraftUser = DEFAULT_USER;
 
+export function subscribeStoredUser(listener: () => void): () => void {
+  window.addEventListener("devcraft_user_changed", listener);
+  return () => window.removeEventListener("devcraft_user_changed", listener);
+}
+
 function userFromTokenClaims(): DevCraftUser | null {
   const claims = getAccessTokenClaims();
   if (!claims) return null;
