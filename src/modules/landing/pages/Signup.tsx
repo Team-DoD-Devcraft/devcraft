@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRightIcon,
   BriefcaseIcon,
@@ -12,7 +12,6 @@ import {
   UserIcon,
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
-import { MentorApplicationForm } from "../components/MentorApplicationForm";
 import { OAuthButtons } from "../components/OAuthButtons";
 import { establish, safeRedirect } from "../../../utils/centralSession";
 
@@ -21,9 +20,6 @@ export function Signup() {
   const [searchParams] = useSearchParams();
   const destination = safeRedirect(searchParams.get("redirect"));
   const redirectQuery = "?redirect=" + encodeURIComponent(destination);
-  const [accountType, setAccountType] = useState<"student" | "mentor">(
-    searchParams.get("type") === "mentor" ? "mentor" : "student"
-  );
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [contactNumber, setContactNumber] = useState("");
@@ -34,6 +30,10 @@ export function Signup() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState("");
+
+  if (searchParams.get("type") === "mentor") {
+    return <Navigate to="/mentor/signup" replace />;
+  }
 
   async function handleStudentSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -68,24 +68,15 @@ export function Signup() {
           <button
             type="button"
             aria-label="Student account"
-            aria-pressed={accountType === "student"}
+            aria-pressed={true}
             onClick={() => {
-              setAccountType("student");
               setError("");
             }}
-            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
-              accountType === "student"
-                ? "border-brand bg-brand/5 ring-2 ring-brand/20"
-                : "border-line bg-white hover:bg-subtle"
-            }`}
+            className="flex flex-col items-start rounded-xl border border-brand bg-brand/5 p-3.5 text-left ring-2 ring-brand/20 transition-all"
           >
             <div className="flex w-full items-center justify-between">
-              <GraduationCapIcon
-                className={`h-4 w-4 ${accountType === "student" ? "text-brand" : "text-muted"}`}
-              />
-              <span
-                className={`h-2 w-2 rounded-full ${accountType === "student" ? "bg-brand" : "bg-line"}`}
-              />
+              <GraduationCapIcon className="h-4 w-4 text-brand" />
+              <span className="h-2 w-2 rounded-full bg-brand" />
             </div>
             <span className="mt-2 text-sm font-semibold text-ink">Student</span>
             <span className="mt-0.5 text-[11px] leading-snug text-muted">
@@ -96,24 +87,16 @@ export function Signup() {
           <button
             type="button"
             aria-label="Mentor account"
-            aria-pressed={accountType === "mentor"}
+            aria-pressed={false}
             onClick={() => {
-              setAccountType("mentor");
               setError("");
+              navigate("/mentor/signup");
             }}
-            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
-              accountType === "mentor"
-                ? "border-brand bg-brand/5 ring-2 ring-brand/20"
-                : "border-line bg-white hover:bg-subtle"
-            }`}
+            className="flex flex-col items-start rounded-xl border border-line bg-white p-3.5 text-left transition-all hover:bg-subtle"
           >
             <div className="flex w-full items-center justify-between">
-              <BriefcaseIcon
-                className={`h-4 w-4 ${accountType === "mentor" ? "text-brand" : "text-muted"}`}
-              />
-              <span
-                className={`h-2 w-2 rounded-full ${accountType === "mentor" ? "bg-brand" : "bg-line"}`}
-              />
+              <BriefcaseIcon className="h-4 w-4 text-muted" />
+              <span className="h-2 w-2 rounded-full bg-line" />
             </div>
             <span className="mt-2 text-sm font-semibold text-ink">Mentor</span>
             <span className="mt-0.5 text-[11px] leading-snug text-muted">
@@ -123,9 +106,6 @@ export function Signup() {
         </div>
       </div>
 
-      {accountType === "mentor" ? (
-        <MentorApplicationForm />
-      ) : (
       <>
         <OAuthButtons mode="signup" redirectTo={destination} onError={setError} />
 
@@ -315,7 +295,6 @@ export function Signup() {
           </button>
         </form>
       </>
-      )}
 
       <p className="mt-6 text-center text-xs text-muted">
         Already have an account?{" "}

@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppRoutes } from '../../../App';
 import { AuthenticatedRoute } from '../../../components/layout/AuthenticatedRoute';
 import { clearStoredUser, getStoredUser, saveStoredUser } from '../../../utils/auth';
 import { getAccessToken, setAccessToken } from '../../../utils/accessToken';
@@ -2274,5 +2275,132 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(refreshCalls).toBe(2);
     expect(authenticated()).toBe(true);
     expect(getAccessToken()).not.toBeNull();
+  });
+
+  it('retains student signup on /signup and redirects Mentor selection and legacy mentor/admin routes to Central Auth', async () => {
+    const studentToken = createJwt('student-signup-1');
+    const adminToken = createJwt('admin-redirect-1');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/oauth/providers') {
+          return Promise.resolve(Response.json({ google: false, github: false }));
+        }
+        if (url === '/api/auth/register') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: studentToken,
+              user: {
+                subject: 'student-signup-1',
+                fullName: 'Ada Student',
+                email: 'ada.student@example.com',
+                role: 'student',
+              },
+            }),
+          );
+        }
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: adminToken,
+              user: {
+                subject: 'admin-redirect-1',
+                fullName: 'Admin Redirect',
+                email: 'admin-redirect@example.com',
+                role: 'admin',
+              },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') {
+          return Promise.resolve(Response.json({ ok: true }));
+        }
+        if (url === '/api/auth/refresh') {
+          return Promise.resolve(Response.json({}, { status: 401 }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    // 1. /signup retains Student and Mentor buttons and student registration works unchanged
+    const view1 = render(
+      <MemoryRouter initialEntries={['/signup']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole('button', { name: 'Student account' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Mentor account' })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Ada' } });
+    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Student' } });
+    fireEvent.change(screen.getByLabelText('Contact number'), { target: { value: '+94771234567' } });
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'ada.student@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.change(screen.getByLabelText('Re-enter password'), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create student account/i }));
+    await waitFor(() => {
+      expect(document.querySelector('a[aria-current="page"][href="/dashboard"]')).toBeTruthy();
+    });
+    view1.unmount();
+
+    // 2. Clicking Mentor on /signup redirects to /mentor/signup (Central Auth MentorSignup)
+    const view2 = render(
+      <MemoryRouter initialEntries={['/signup']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Mentor account' }));
+    await screen.findByRole('heading', { name: /Become a DevCraft mentor/i });
+    view2.unmount();
+
+    // 3. /signup?type=mentor redirects to /mentor/signup
+    const view3 = render(
+      <MemoryRouter initialEntries={['/signup?type=mentor']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { name: /Become a DevCraft mentor/i });
+    view3.unmount();
+
+    // 4. Legacy /mentor/register redirects to /mentor/signup
+    const view4 = render(
+      <MemoryRouter initialEntries={['/mentor/register?token=legacy-invite']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { name: /Become a DevCraft mentor/i });
+    view4.unmount();
+
+    // 5. Legacy /admin/mentors redirects to protected /admin/central-auth/mentors
+    // Authenticated student is redirected away from admin to /dashboard
+    const view5 = render(
+      <MemoryRouter initialEntries={['/admin/mentors']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(document.querySelector('a[aria-current="page"][href="/dashboard"]')).toBeTruthy();
+    });
+    view5.unmount();
+
+    // Unauthenticated user is redirected from /admin/mentors -> /admin/central-auth/mentors -> /login
+    await logout();
+    const view6 = render(
+      <MemoryRouter initialEntries={['/admin/mentors']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { name: /Log in/i });
+    view6.unmount();
+
+    // Authenticated admin reaches Central Auth Admin page via /admin/mentors redirect
+    await establish('login', { email: 'admin-redirect@example.com', password: 'CorrectHorse123!' });
+    render(
+      <MemoryRouter initialEntries={['/admin/mentors']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { name: /Mentor application review/i });
   });
 });
