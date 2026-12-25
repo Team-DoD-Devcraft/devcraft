@@ -12,15 +12,32 @@ const REFRESH_INTERVAL_MS = 240000;
 const REFRESH_LEAD_MS = 30000;
 const MIN_REFRESH_DELAY_MS = 1000;
 const TRANSIENT_RETRY_MIN_MS = 5000;
+const MAX_REFRESH_DELAY_MS = 2_147_483_647;
 let verifiedToken: string | null = null;
 let refreshTimer: number | undefined;
 
 class AuthRequestError extends Error {
   readonly transient: boolean;
-  constructor(message: string, transient = false) {
+  readonly retryAfterMs?: number;
+  constructor(message: string, transient = false, retryAfterMs?: number) {
     super(message);
     this.transient = transient;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds)
+      ? Math.min(seconds * 1000, MAX_REFRESH_DELAY_MS)
+      : MAX_REFRESH_DELAY_MS;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) return undefined;
+  return Math.min(Math.max(0, timestamp - Date.now()), MAX_REFRESH_DELAY_MS);
 }
 
 function isTransientAuthError(err: unknown): boolean {
@@ -31,7 +48,10 @@ function isTransientAuthError(err: unknown): boolean {
   );
 }
 
-function scheduleRefresh(minDelayMs = MIN_REFRESH_DELAY_MS) {
+function scheduleRefresh(
+  minDelayMs = MIN_REFRESH_DELAY_MS,
+  retryAfterMs?: number,
+) {
   window.clearTimeout(refreshTimer);
   const expiresAtMs = getAccessTokenExpiresAt();
   if (!expiresAtMs) return;
@@ -41,10 +61,16 @@ function scheduleRefresh(minDelayMs = MIN_REFRESH_DELAY_MS) {
     minDelayMs,
     Math.max(MIN_REFRESH_DELAY_MS, Math.floor(remainingMs / 2)),
   );
-  const delay = Math.min(
+  const baseDelay = Math.min(
     REFRESH_INTERVAL_MS,
     Math.max(boundedMin, remainingMs - REFRESH_LEAD_MS),
   );
+  const delay =
+    typeof retryAfterMs === "number" &&
+    Number.isFinite(retryAfterMs) &&
+    retryAfterMs > 0
+      ? Math.min(Math.max(baseDelay, retryAfterMs), MAX_REFRESH_DELAY_MS)
+      : baseDelay;
   refreshTimer = window.setTimeout(() => {
     void restore();
   }, delay);
@@ -155,15 +181,21 @@ async function request(action: string, body: object, signal: AbortSignal) {
       false,
     );
   }
-  if (!response.ok)
+  if (!response.ok) {
+    const retryAfterMs =
+      response.status === 429
+        ? parseRetryAfterMs(response.headers.get("Retry-After"))
+        : undefined;
     throw new AuthRequestError(
       response.status === 401
         ? "Invalid credentials or expired session."
         : response.status === 409
           ? "An account already uses this email."
           : "Authentication request failed. Please try again.",
-      response.status >= 500,
+      response.status >= 500 || response.status === 429,
+      retryAfterMs,
     );
+  }
   return response;
 }
 let fallbackLock: Promise<void> = Promise.resolve();
@@ -195,7 +227,11 @@ export function establish(
       const rawPayload = await readJsonWithSignal(response, controller.signal).catch(
         (err) => {
           if (controller.signal.aborted) throw err;
-          return null;
+          if (err instanceof SyntaxError) return null;
+          throw new AuthRequestError(
+            "Authentication response was interrupted. Please try again.",
+            true,
+          );
         },
       );
       if (epoch !== sessionEpoch) {
@@ -276,7 +312,9 @@ export function restore() {
     .catch((err) => {
       if (epoch !== sessionEpoch) return;
       if (isTransientAuthError(err) && authenticated()) {
-        scheduleRefresh(TRANSIENT_RETRY_MIN_MS);
+        const retryAfterMs =
+          err instanceof AuthRequestError ? err.retryAfterMs : undefined;
+        scheduleRefresh(TRANSIENT_RETRY_MIN_MS, retryAfterMs);
         return;
       }
       window.clearTimeout(refreshTimer);

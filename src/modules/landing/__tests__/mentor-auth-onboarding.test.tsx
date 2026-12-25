@@ -1640,4 +1640,287 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(screen.queryByText(/Approved Alice Applicant/i)).toBeNull();
     expect(screen.queryByText(/Approved Bob Applicant/i)).toBeNull();
   });
+
+  it('preserves valid credentials on HTTP 429 refresh with Retry-After, succeeds on subsequent renewal, and does not extend expired credentials', async () => {
+    vi.useFakeTimers();
+    const token40s = createJwt('student-429', 40);
+    const freshToken = createJwt('student-429', 3600);
+    let refreshMode: '429-retry-after' | 'succeed' = '429-retry-after';
+    let refreshCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: token40s,
+              user: { subject: 'student-429', fullName: 'Rate User', email: 'rate@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/refresh') {
+          refreshCalls += 1;
+          if (refreshMode === '429-retry-after') {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: 'Too many requests' }), {
+                status: 429,
+                headers: { 'Retry-After': '15' },
+              }),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: freshToken,
+              user: { subject: 'student-429', fullName: 'Rate User', email: 'rate@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') return Promise.resolve(Response.json({ ok: true }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    await establish('login', { email: 'rate@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+    expect(authenticated()).toBe(true);
+    expect(getAccessToken()).toBe(token40s);
+
+    // Respects Retry-After (15s) and avoids aggressive retry loops
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refreshCalls).toBe(1);
+
+    refreshMode = 'succeed';
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(refreshCalls).toBe(2);
+    expect(authenticated()).toBe(true);
+    expect(getAccessToken()).toBe(freshToken);
+
+    // Expired credentials are NOT preserved on HTTP 429
+    refreshMode = '429-retry-after';
+    await vi.advanceTimersByTimeAsync(3601000);
+    await restore();
+    expect(authenticated()).toBe(false);
+    expect(getStoredUser().subject).toBeUndefined();
+  });
+
+  it('distinguishes interrupted refresh body reads from malformed JSON, invalid payloads, 401/403 rejections, and superseded responses', async () => {
+    vi.useFakeTimers();
+    const tokenA = createJwt('student-body', 3600);
+    const tokenB = createJwt('student-body-new', 3600);
+    const freshToken = createJwt('student-body', 3600);
+    let refreshMode: 'interrupted' | 'succeed' | 'syntax-error' | 'invalid-payload' | '403' | '401' = 'interrupted';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.email === 'new@example.com') {
+            return Promise.resolve(
+              Response.json({
+                accessToken: tokenB,
+                user: { subject: 'student-body-new', fullName: 'New User', email: 'new@example.com', role: 'student' },
+              }),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: tokenA,
+              user: { subject: 'student-body', fullName: 'Body User', email: 'body@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/refresh') {
+          if (refreshMode === 'interrupted') {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.reject(new TypeError('network error during body stream')),
+            } as unknown as Response);
+          }
+          if (refreshMode === 'syntax-error') {
+            return Promise.resolve({
+              ok: true,
+              status: 200,
+              json: () => Promise.reject(new SyntaxError('Unexpected end of JSON input')),
+            } as unknown as Response);
+          }
+          if (refreshMode === 'invalid-payload') {
+            return Promise.resolve(Response.json({ accessToken: 'not-a-valid-session', user: null }));
+          }
+          if (refreshMode === '403') {
+            return Promise.resolve(Response.json({}, { status: 403 }));
+          }
+          if (refreshMode === '401') {
+            return Promise.resolve(Response.json({}, { status: 401 }));
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: freshToken,
+              user: { subject: 'student-body', fullName: 'Body User', email: 'body@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') return Promise.resolve(Response.json({ ok: true }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    // 1. Interrupted response body preserves valid credentials and succeeds on subsequent renewal
+    await establish('login', { email: 'body@example.com', password: 'password1234' });
+    await restore();
+    expect(authenticated()).toBe(true);
+    expect(getAccessToken()).toBe(tokenA);
+
+    refreshMode = 'succeed';
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(authenticated()).toBe(true);
+    expect(getAccessToken()).toBe(freshToken);
+
+    // 2. Malformed JSON (SyntaxError) invalidates session
+    refreshMode = 'syntax-error';
+    await restore();
+    expect(authenticated()).toBe(false);
+    expect(getStoredUser().subject).toBeUndefined();
+
+    // 3. Invalid authentication payload invalidates session
+    await establish('login', { email: 'body@example.com', password: 'password1234' });
+    refreshMode = 'invalid-payload';
+    await restore();
+    expect(authenticated()).toBe(false);
+
+    // 4. HTTP 403 and 401 still invalidate rejected sessions
+    await establish('login', { email: 'body@example.com', password: 'password1234' });
+    refreshMode = '403';
+    await restore();
+    expect(authenticated()).toBe(false);
+
+    await establish('login', { email: 'body@example.com', password: 'password1234' });
+    refreshMode = '401';
+    await restore();
+    expect(authenticated()).toBe(false);
+
+    // 5. Superseded refresh response cannot replace a newer session
+    await establish('login', { email: 'body@example.com', password: 'password1234' });
+    const slowRefresh = deferred<Response>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/refresh') return slowRefresh.promise;
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: tokenB,
+              user: { subject: 'student-body-new', fullName: 'New User', email: 'new@example.com', role: 'student' },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    const oldRefresh = restore();
+    const newerLogin = establish('login', { email: 'new@example.com', password: 'password1234' });
+    slowRefresh.resolve(
+      Response.json({
+        accessToken: tokenA,
+        user: { subject: 'student-body', fullName: 'Body User', email: 'body@example.com', role: 'student' },
+      }),
+    );
+    await oldRefresh;
+    await newerLogin;
+    expect(authenticated()).toBe(true);
+    expect(getStoredUser().subject).toBe('student-body-new');
+    expect(getAccessToken()).toBe(tokenB);
+  });
+
+  it('respects Retry-After exceeding normal refresh interval, remaining token lifetime, and handles large/invalid values safely', async () => {
+    vi.useFakeTimers();
+    const freshToken = createJwt('student-ra-long', 3600);
+    let retryAfterHeader: string = '300';
+    let refreshMode: '429' | 'succeed' = '429';
+    let refreshCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          const isShort = body.email === 'short@example.com';
+          return Promise.resolve(
+            Response.json({
+              accessToken: isShort ? createJwt('student-ra-short', 30) : createJwt('student-ra-long', 3600),
+              user: {
+                subject: isShort ? 'student-ra-short' : 'student-ra-long',
+                fullName: 'Retry User',
+                email: body.email,
+                role: 'student',
+              },
+            }),
+          );
+        }
+        if (url === '/api/auth/refresh') {
+          refreshCalls += 1;
+          if (refreshMode === '429') {
+            return Promise.resolve(
+              new Response(JSON.stringify({ error: 'Too many requests' }), {
+                status: 429,
+                headers: { 'Retry-After': retryAfterHeader },
+              }),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: freshToken,
+              user: { subject: 'student-ra-long', fullName: 'Retry User', email: 'long@example.com', role: 'student' },
+            }),
+          );
+        }
+        if (url === '/api/auth/logout') return Promise.resolve(Response.json({ ok: true }));
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    // 1. Retry-After (300s) exceeds normal REFRESH_INTERVAL_MS (240s)
+    await establish('login', { email: 'long@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(240000);
+    expect(refreshCalls).toBe(1);
+
+    refreshMode = 'succeed';
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(refreshCalls).toBe(2);
+    expect(authenticated()).toBe(true);
+    await logout();
+
+    // 2. Retry-After (60s) exceeds remaining token lifetime (30s): does not accelerate retry or extend validity
+    refreshCalls = 0;
+    refreshMode = '429';
+    retryAfterHeader = '60';
+    await establish('login', { email: 'short@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+    expect(authenticated()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(refreshCalls).toBe(1);
+
+    // After 30s token lifetime elapses, token is expired (not extended) and refresh still waits for 60s
+    await vi.advanceTimersByTimeAsync(16000);
+    expect(authenticated()).toBe(false);
+    expect(refreshCalls).toBe(1);
+
+    // 3. Excessively large Retry-After does not overflow setTimeout to 1ms
+    refreshCalls = 0;
+    retryAfterHeader = '99999999999';
+    await establish('login', { email: 'long@example.com', password: 'password1234' });
+    await restore();
+    expect(refreshCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refreshCalls).toBe(1);
+  });
 });
