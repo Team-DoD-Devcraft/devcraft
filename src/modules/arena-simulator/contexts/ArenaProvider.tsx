@@ -13,6 +13,7 @@ import type {
   AttemptStatus,
   Challenge,
   ChallengeFilters,
+  ChallengeRewardStateDTO,
   CompletedRun,
   LeaderboardPeriod,
   Profile,
@@ -153,6 +154,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
 
   const [completedIds, setCompletedIds] = useState<string[]>([]);
+  const [rewardStates, setRewardStates] = useState<Record<string, ChallengeRewardStateDTO>>({});
   const [progressState, setProgressState] = useState({
     totalXp: 0,
     arenaXp: 0,
@@ -247,6 +249,8 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
         sessionId: session.id,
         challengeId: session.challengeSlug,
         livesLeft: session.livesRemaining,
+        practiceMode: Boolean(session.practiceMode),
+        rewardEligible: session.rewardEligible !== false,
         startedAt: Date.parse(session.startedAt),
         deadline: Date.parse(session.deadlineAt),
         code: filesByPath[chosenPath] ?? '',
@@ -394,8 +398,12 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     const requestToken = authTokenRef.current;
     if (!requestToken) return;
     const request = ++progressRequest.current;
-    const [progress, history, catalog, board] = await Promise.allSettled([
-      api.getMyProgress(), api.getMyXpHistory(25), api.getMyBadges(), api.getLeaderboard('global', 1),
+    const [progress, history, catalog, board, rewards] = await Promise.allSettled([
+      api.getMyProgress(),
+      api.getMyXpHistory(25),
+      api.getMyBadges(),
+      api.getLeaderboard('global', 1),
+      typeof api.getMyRewardStates === 'function' ? api.getMyRewardStates() : Promise.resolve({ items: [] }),
     ]);
     if (request !== progressRequest.current || getArenaAccessToken() !== requestToken) return;
     setProgressStatus(progress.status === 'fulfilled' ? 'ready' : 'error');
@@ -415,6 +423,13 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     } else {
       setRankStatus('error');
       setNextPublication(null);
+    }
+    if (rewards.status === 'fulfilled') {
+      const map: Record<string, ChallengeRewardStateDTO> = {};
+      for (const item of rewards.value.items) {
+        map[item.challengeSlug] = item;
+      }
+      setRewardStates(map);
     }
   }, [api]);
 
@@ -719,6 +734,8 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
           baseXP: award?.baseXP,
           timeBonus: award?.timeBonus,
           livesBonus: award?.livesBonus,
+          practiceMode: award?.practiceMode ?? Boolean(result.session.practiceMode),
+          rewardStatus: award?.rewardStatus,
           timeTakenMs: Math.max(0, Date.parse(result.attempt.submittedAt) - Date.parse(result.session.startedAt)),
           livesLeft: result.session.livesRemaining,
           newlyGrantedBadges: award?.newlyGrantedBadges,
@@ -781,7 +798,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
         learners: res.entries.map(entry => ({
           rank: entry.rank,
           userId: entry.userId,
-          name: entry.displayName || entry.userId,
+          name: entry.displayName || 'Learner',
           level: levelInfo(entry.xp).level,
           xp: entry.xp,
           badges: typeof entry.badges === 'number' ? entry.badges : entry.score,
@@ -801,10 +818,18 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   );
 
   const accountProfile = authSubject && user.subject === authSubject ? user : null;
+  const resolvedUsername =
+    accountProfile?.username?.trim() || 'Learner';
+  const usernameParts = resolvedUsername.split(/[-_\s]+/).filter(Boolean);
+  const usernameInitials =
+    usernameParts.length >= 2
+      ? `${usernameParts[0]![0]}${usernameParts[1]![0]}`.toUpperCase()
+      : resolvedUsername.slice(0, 2).toUpperCase();
   const profile: Profile = {
     firstName: accountProfile?.firstName ?? 'Learner',
     fullName: accountProfile?.fullName ?? 'Arena Learner',
-    initials: accountProfile?.initials ?? 'AL',
+    username: resolvedUsername,
+    initials: usernameInitials || accountProfile?.initials || 'AL',
     subject: authSubject,
     totalXp: progressState.totalXp,
     arenaXp: progressState.arenaXp,
@@ -837,6 +862,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     lastRun,
     lastAttempt,
     completedIds,
+    rewardStates,
     profile,
     xpHistory,
     badges,

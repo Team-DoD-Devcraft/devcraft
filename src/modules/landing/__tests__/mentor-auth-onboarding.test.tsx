@@ -4,7 +4,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppRoutes } from '../../../App';
 import { AuthenticatedRoute } from '../../../components/layout/AuthenticatedRoute';
-import { clearStoredUser, getStoredUser, saveStoredUser } from '../../../utils/auth';
+import { clearStoredUser, getStoredUser, resolveUserRoles, saveStoredUser, userHasRole } from '../../../utils/auth';
 import { getAccessToken, setAccessToken } from '../../../utils/accessToken';
 import { authenticated, establish, logout, resolvePostAuthRedirect, restore } from '../../../utils/centralSession';
 import { AuthCallback } from '../pages/AuthCallback';
@@ -440,41 +440,13 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     });
     adminView.unmount();
 
-    // MentorVerify duplicate submission guard
-    const verifyDeferred = deferred<Response>();
-    let verifyCalls = 0;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockImplementation((url: string) => {
-        if (url === '/api/auth/mentor/verify') {
-          verifyCalls += 1;
-          return verifyDeferred.promise;
-        }
-        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
-      }),
-    );
-
+    // MentorVerify is retired and redirects to /login
     render(
-      <MemoryRouter>
-        <MentorVerify />
+      <MemoryRouter initialEntries={['/mentor/verify']}>
+        <AppRoutes />
       </MemoryRouter>,
     );
-
-    fireEvent.change(screen.getByLabelText(/Email address/i), {
-      target: { value: 'mentor@example.com' },
-    });
-    fireEvent.change(screen.getByLabelText(/Verification code/i), {
-      target: { value: '123456' },
-    });
-    const form = screen.getByRole('button', { name: /Verify email/i }).closest('form')!;
-    fireEvent.submit(form);
-    fireEvent.submit(form);
-    expect(verifyCalls).toBe(1);
-
-    await act(async () => {
-      verifyDeferred.resolve(Response.json({ status: 'active' }));
-    });
-    await screen.findByText(/Email verified/i);
+    await screen.findByRole('heading', { name: /Log in/i });
   });
 
   it('downloads applicant-specific sanitized CV filenames with bearer authorization', async () => {
@@ -540,7 +512,7 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     const mentorToken = createJwt('mentor-redirect');
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation((url: string) => {
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
         if (url === '/api/auth/oauth/providers') {
           return Promise.resolve(Response.json({ google: false, github: false }));
         }
@@ -2282,24 +2254,37 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     const adminToken = createJwt('admin-redirect-1');
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockImplementation((url: string) => {
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
         if (url === '/api/auth/oauth/providers') {
           return Promise.resolve(Response.json({ google: false, github: false }));
         }
         if (url === '/api/auth/register') {
           return Promise.resolve(
-            Response.json({
-              accessToken: studentToken,
-              user: {
-                subject: 'student-signup-1',
-                fullName: 'Ada Student',
+            Response.json(
+              {
+                status: 'pending_verification',
                 email: 'ada.student@example.com',
-                role: 'student',
+                delivery: 'sent',
               },
-            }),
+              { status: 201 },
+            ),
           );
         }
         if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.email === 'ada.student@example.com') {
+            return Promise.resolve(
+              Response.json({
+                accessToken: studentToken,
+                user: {
+                  subject: 'student-signup-1',
+                  fullName: 'Ada Student',
+                  email: 'ada.student@example.com',
+                  role: 'student',
+                },
+              }),
+            );
+          }
           return Promise.resolve(
             Response.json({
               accessToken: adminToken,
@@ -2331,49 +2316,55 @@ describe('Central Auth mentor onboarding & security regressions', () => {
 
     expect(screen.getByRole('button', { name: 'Student account' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Mentor account' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Google/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /GitHub/i })).toBeNull();
+    expect(screen.queryByText(/or with email/i)).toBeNull();
 
-    fireEvent.change(screen.getByLabelText('First name'), { target: { value: 'Ada' } });
-    fireEvent.change(screen.getByLabelText('Last name'), { target: { value: 'Student' } });
-    fireEvent.change(screen.getByLabelText('Contact number'), { target: { value: '+94771234567' } });
-    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'ada.student@example.com' } });
-    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'CorrectHorse123!' } });
-    fireEvent.change(screen.getByLabelText('Re-enter password'), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: 'Ada' } });
+    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: 'Student' } });
+    fireEvent.change(screen.getByLabelText(/Contact number/i), { target: { value: '+94771234567' } });
+    fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: 'ada.student@example.com' } });
+    fireEvent.change(screen.getByLabelText(/^Password/i), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.change(screen.getByLabelText(/Re-enter password/i), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: /Create student account/i }));
-    await waitFor(() => {
-      expect(document.querySelector('a[aria-current="page"][href="/dashboard"]')).toBeTruthy();
-    });
+    await screen.findByRole('heading', { name: /Verify your email/i });
+    expect(authenticated()).toBe(false);
+    expect(getAccessToken()).toBeNull();
     view1.unmount();
 
-    // 2. Clicking Mentor on /signup redirects to /mentor/signup (Central Auth MentorSignup)
+    // 2. Clicking Mentor on /signup switches in-place to Mentor application without leaving /signup
     const view2 = render(
       <MemoryRouter initialEntries={['/signup']}>
         <AppRoutes />
       </MemoryRouter>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Mentor account' }));
-    await screen.findByRole('heading', { name: /Become a DevCraft mentor/i });
+    await screen.findByRole('button', { name: /Submit mentor application/i });
+    expect(screen.getByRole('heading', { name: /Create account/i })).toBeTruthy();
     view2.unmount();
 
-    // 3. /signup?type=mentor redirects to /mentor/signup
+    // 3. /signup?type=mentor initializes Mentor mode on /signup
     const view3 = render(
       <MemoryRouter initialEntries={['/signup?type=mentor']}>
         <AppRoutes />
       </MemoryRouter>,
     );
-    await screen.findByRole('heading', { name: /Become a DevCraft mentor/i });
+    await screen.findByRole('button', { name: /Submit mentor application/i });
     view3.unmount();
 
-    // 4. Legacy /mentor/register redirects to /mentor/signup
+    // 4. /mentor/register renders the invitation registration page
     const view4 = render(
       <MemoryRouter initialEntries={['/mentor/register?token=legacy-invite']}>
         <AppRoutes />
       </MemoryRouter>,
     );
-    await screen.findByRole('heading', { name: /Become a DevCraft mentor/i });
+    await screen.findByRole('heading', { name: /Complete mentor registration/i });
     view4.unmount();
 
     // 5. Legacy /admin/mentors redirects to protected /admin/central-auth/mentors
     // Authenticated student is redirected away from admin to /dashboard
+    await establish('login', { email: 'ada.student@example.com', password: 'CorrectHorse123!' });
     const view5 = render(
       <MemoryRouter initialEntries={['/admin/mentors']}>
         <AppRoutes />
@@ -2402,5 +2393,589 @@ describe('Central Auth mentor onboarding & security regressions', () => {
       </MemoryRouter>,
     );
     await screen.findByRole('heading', { name: /Mentor application review/i });
+  });
+
+  it('completes student verification, resend cooldown, unverified/suspended login, forgot-password, and reset-password via production routes', async () => {
+    let verifyAttempt = 0;
+    let resetAttempt = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/oauth/providers') {
+          return Promise.resolve(Response.json({ google: false, github: false }));
+        }
+        if (url === '/api/auth/verify-email') {
+          verifyAttempt += 1;
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.code === '000000') {
+            return Promise.resolve(
+              Response.json({ error: 'Code is invalid, expired or exhausted.' }, { status: 400 }),
+            );
+          }
+          return Promise.resolve(Response.json({ status: 'active' }));
+        }
+        if (url === '/api/auth/resend-verification') {
+          return Promise.resolve(
+            Response.json(
+              { message: 'If your account is pending verification and eligible, a code will arrive shortly.' },
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.email === 'unverified@example.com') {
+            return Promise.resolve(
+              Response.json(
+                { error: 'Verify your email address before logging in.', status: 'unverified' },
+                { status: 403 },
+              ),
+            );
+          }
+          if (body.email === 'suspended@example.com') {
+            return Promise.resolve(
+              Response.json(
+                { error: 'Account is suspended.', status: 'suspended' },
+                { status: 403 },
+              ),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('student-verified-1'),
+              user: {
+                subject: 'student-verified-1',
+                fullName: 'Verified Student',
+                email: body.email,
+                role: 'student',
+                roles: ['student'],
+              },
+            }),
+          );
+        }
+        if (url === '/api/auth/forgot-password') {
+          return Promise.resolve(
+            Response.json(
+              { message: 'If an eligible account exists for that email, password reset instructions will arrive shortly.' },
+              { status: 202 },
+            ),
+          );
+        }
+        if (url === '/api/auth/reset-password') {
+          resetAttempt += 1;
+          if (resetAttempt === 1) {
+            return Promise.resolve(Response.json({ error: 'Reset token is invalid or expired.' }, { status: 400 }));
+          }
+          return Promise.resolve(Response.json({ status: 'password_reset' }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    // 1. /verify-email: invalid code, resend cooldown, then valid code -> /login (no auto-login)
+    const verifyView = render(
+      <MemoryRouter initialEntries={[{ pathname: '/verify-email', state: { email: 'ada@example.com', delivery: 'sent' } }]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText('Verification code'), { target: { value: '000000' } });
+    fireEvent.click(screen.getByRole('button', { name: /Verify email/i }));
+    await screen.findByText(/Code is invalid, expired or exhausted/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Resend verification code/i }));
+    await screen.findByText(/If your account is pending verification/i);
+    expect((screen.getByRole('button', { name: /Resend verification code in 60s/i }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText('Verification code'), { target: { value: '654321' } });
+    fireEvent.click(screen.getByRole('button', { name: /Verify email/i }));
+    await screen.findByText(/Email verified\. You can now log in\./i);
+    expect(verifyAttempt).toBe(2);
+    expect(authenticated()).toBe(false);
+    verifyView.unmount();
+
+    // 1b. /verify-email?email=... works from email link without navigation state
+    const linkView = render(
+      <MemoryRouter initialEntries={['/verify-email?email=link.student%40example.com']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    expect((screen.getByLabelText('Email address') as HTMLInputElement).value).toBe('link.student@example.com');
+    linkView.unmount();
+
+    // 2. /login: no Google/GitHub OAuth buttons or /api/auth/oauth/providers calls; unverified & suspended handling
+    const loginView = render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('button', { name: /Google/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /GitHub/i })).toBeNull();
+    expect(screen.queryByText(/or with email/i)).toBeNull();
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'unverified@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Log in$/i }));
+    await screen.findByText(/Verify your email address before logging in/i);
+    expect(screen.getByRole('link', { name: /Verify your email/i })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'suspended@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Log in$/i }));
+    await screen.findByText(/Your account is suspended/i);
+    expect(screen.queryByRole('link', { name: /Verify your email/i })).toBeNull();
+    loginView.unmount();
+
+    // 3. /forgot-password: generic response
+    const forgotView = render(
+      <MemoryRouter initialEntries={['/forgot-password']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'nobody@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /Send reset instructions/i }));
+    await screen.findByText(/If an eligible account exists for that email/i);
+    forgotView.unmount();
+
+    // 4. /reset-password: password mismatch, expired token, then success -> /login (no auto-login)
+    window.history.replaceState(null, '', '/reset-password?token=' + 'a'.repeat(64));
+    const replaceStateSpy = vi.spyOn(window.history, 'replaceState');
+    const resetView = render(
+      <MemoryRouter initialEntries={['/reset-password?token=' + 'a'.repeat(64)]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    expect(replaceStateSpy).toHaveBeenCalled();
+    expect(window.location.search).toBe('');
+
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'ada@example.com' } });
+    fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'NewStrongPass123!' } });
+    fireEvent.change(screen.getByLabelText('Confirm new password'), { target: { value: 'DifferentPass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Reset password/i }));
+    await screen.findByText(/Passwords do not match/i);
+
+    fireEvent.change(screen.getByLabelText('Confirm new password'), { target: { value: 'NewStrongPass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /Reset password/i }));
+    await screen.findByText(/Reset token is invalid or expired/i);
+
+    fireEvent.click(screen.getByRole('button', { name: /Reset password/i }));
+    await screen.findByText(/Password updated\. You can now log in/i);
+    expect(authenticated()).toBe(false);
+    resetView.unmount();
+  });
+
+  it('enforces multi-role authorization, legacy fallback, and fail-closed empty/invalid roles', async () => {
+    // 1. Multi-role resolution and fail-closed rules
+    expect(resolveUserRoles({ roles: ['student', 'mentor', 'student'] })).toEqual(['student', 'mentor']);
+    expect(resolveUserRoles({ role: 'admin', roles: [] })).toEqual([]);
+    expect(resolveUserRoles({ role: 'admin', roles: ['superuser'] })).toEqual([]);
+    expect(resolveUserRoles({ role: 'admin' })).toEqual(['admin']);
+    expect(userHasRole({ role: 'admin', roles: [] }, 'admin')).toBe(false);
+    expect(userHasRole({ roles: ['student', 'mentor'] }, 'mentor')).toBe(true);
+
+    // 2. Session establishment rejects empty/invalid roles
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        if (body.email === 'empty@example.com') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('user-empty'),
+              user: { subject: 'user-empty', fullName: 'Empty Role', email: 'empty@example.com', roles: [] },
+            }),
+          );
+        }
+        return Promise.resolve(
+          Response.json({
+            accessToken: createJwt('user-multi'),
+            user: {
+              subject: 'user-multi',
+              fullName: 'Multi Role',
+              email: 'multi@example.com',
+              role: 'mentor',
+              roles: ['student', 'mentor'],
+            },
+          }),
+        );
+      }),
+    );
+
+    await expect(establish('login', { email: 'empty@example.com', password: 'password1234' })).rejects.toThrow(
+      /Invalid authentication session response/i,
+    );
+    expect(authenticated()).toBe(false);
+
+    await establish('login', { email: 'multi@example.com', password: 'password1234' });
+    expect(authenticated()).toBe(true);
+    expect(getStoredUser().roles).toEqual(['student', 'mentor']);
+
+    // Multi-role user with ['student', 'mentor'] can access /mentor via RoleRoute
+    render(
+      <MemoryRouter initialEntries={['/mentor']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByText(/Approved & Verified/i);
+  });
+
+  it('unifies Student and Mentor registration on /signup with exact required asterisks, optional fields, and validation', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/auth/mentor/apply') {
+        return Promise.resolve(Response.json({ status: 'pending' }, { status: 201 }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. /signup defaults to Student mode with 5 required asterisks and no Mentor OAuth leak
+    const view = render(
+      <MemoryRouter initialEntries={['/signup']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('button', { name: 'Student account' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /Create student account/i })).toBeTruthy();
+
+    for (const labelText of ['First name', 'Last name', 'Contact number', 'Email address', 'Password', 'Re-enter password']) {
+      const label = screen.getByText(labelText).closest('label');
+      expect(label?.textContent).toContain('*');
+    }
+
+    // Whitespace-only or invalid Student contact prevents submission
+    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: '   ' } });
+    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: 'Student' } });
+    fireEvent.change(screen.getByLabelText(/Contact number/i), { target: { value: '123' } });
+    fireEvent.click(screen.getByRole('button', { name: /Create student account/i }));
+    await screen.findByText(/First name and last name are required/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 2. Switching to Mentor updates the form in-place without navigation or API calls
+    fireEvent.click(screen.getByRole('button', { name: 'Mentor account' }));
+    expect(screen.getByRole('button', { name: 'Mentor account' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /Submit mentor application/i })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Google/i })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // 8 required Mentor fields have asterisks (no Password/Confirm password on application-only form)
+    for (const labelText of [
+      'First name',
+      'Last name',
+      'Contact number',
+      'Email address',
+      'Professional title',
+      'Years of experience',
+      'Areas of expertise',
+      'Upload CV',
+    ]) {
+      const label = screen.getByText(labelText).closest('label');
+      expect(label?.textContent).toContain('*');
+    }
+    expect(screen.queryByLabelText(/^Password/i)).toBeNull();
+    expect(screen.queryByLabelText(/Confirm password/i)).toBeNull();
+    for (const optLabel of ['Organization', 'Qualifications', 'Professional biography', 'Motivation', 'Portfolio URL']) {
+      const label = screen.getByText(optLabel).closest('label');
+      expect(label?.textContent).not.toContain('*');
+      expect(label?.textContent?.toLowerCase()).not.toContain('optional');
+    }
+
+    // Switching back to Student restores Student form
+    fireEvent.click(screen.getByRole('button', { name: 'Student account' }));
+    expect(screen.getByRole('button', { name: /Create student account/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Mentor account' }));
+
+    // Missing Mentor required fields prevent submission
+    fireEvent.click(screen.getByRole('button', { name: /Submit mentor application/i }));
+    await screen.findByText(/First name and last name are required/i);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Fill the compulsory Mentor fields (+ terms) and submit -> succeeds with applicationRef and no password
+    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: 'Maya' } });
+    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: 'Mentor' } });
+    fireEvent.change(screen.getByLabelText(/Contact number/i), { target: { value: '+94 77 123 4567' } });
+    fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: 'maya@example.com' } });
+    fireEvent.change(screen.getByLabelText(/Professional title/i), { target: { value: 'Staff Engineer' } });
+    fireEvent.change(screen.getByLabelText(/Years of experience/i), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText(/Areas of expertise/i), { target: { value: 'TypeScript, React' } });
+    const cvFile = new File(['%PDF-1.4\n%%EOF'], 'cv.pdf', { type: 'application/pdf' });
+    fireEvent.change(screen.getByLabelText(/Upload CV/i), { target: { files: [cvFile] } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Submit mentor application/i }));
+
+    await screen.findByRole('heading', { name: /Application received/i });
+    const applyCall = fetchMock.mock.calls.find(([u]) => u === '/api/auth/mentor/apply');
+    expect(applyCall).toBeTruthy();
+    const sentBody = JSON.parse(String(applyCall?.[1]?.body || '{}'));
+    expect(sentBody.contactNumber).toBe('+94 77 123 4567');
+    expect(sentBody.experience).toBe(0);
+    expect(sentBody.organization).toBe('');
+    expect(sentBody.password).toBeUndefined();
+    view.unmount();
+
+    // 3. /mentor/signup redirects to /signup?type=mentor and opens Mentor mode
+    render(
+      <MemoryRouter initialEntries={['/mentor/signup']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('button', { name: /Submit mentor application/i });
+  });
+
+  it('supports optional Student username on /signup without asterisk or (Optional) label', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      Response.json({ status: 'pending_verification', email: 'student@example.com', delivery: 'sent' }, { status: 201 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <MemoryRouter initialEntries={['/signup']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    const usernameInput = await screen.findByLabelText(/^Username$/i);
+    expect(screen.queryByText(/\(Optional\)/i)).toBeNull();
+    expect(screen.getByText(/Leave blank to automatically generate a username from your name/i)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: 'Anushka' } });
+    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: 'Madhushan' } });
+    fireEvent.change(usernameInput, { target: { value: 'anuMax' } });
+    fireEvent.change(screen.getByLabelText(/Contact number/i), { target: { value: '+94 77 123 4567' } });
+    fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: 'anushka2official@example.com' } });
+    fireEvent.change(screen.getByLabelText(/^Password/i), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.change(screen.getByLabelText(/Re-enter password/i), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Create student account/i }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+    const regCall = fetchMock.mock.calls.find(([u]) => u === '/api/auth/register');
+    expect(regCall).toBeTruthy();
+    const body = JSON.parse(String(regCall?.[1]?.body || '{}'));
+    expect(body.username).toBe('anuMax');
+    expect(body.confirmPassword).toBe('CorrectHorse123!');
+    expect(body.terms).toBe(true);
+  });
+
+  it('preserves Central Auth username in stored user on login without falling back to email prefix', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          accessToken: createJwt('user-anumax'),
+          user: {
+            subject: 'user-anumax',
+            fullName: 'Anushka Madhushan',
+            email: 'anushka2official@example.com',
+            username: 'anuMax',
+            role: 'student',
+            roles: ['student'],
+          },
+        }),
+      ),
+    );
+    await establish('login', { email: 'anushka2official@example.com', password: 'CorrectHorse123!' });
+    expect(getStoredUser().username).toBe('anuMax');
+  });
+
+  it('completes invitation-based mentor registration and existing student account linking on /mentor/register', async () => {
+    const inviteToken = 'b'.repeat(64);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === `/api/auth/mentor/invitations/validate?token=${inviteToken}`) {
+          return Promise.resolve(
+            Response.json({
+              valid: true,
+              applicationRef: 'MNT-INV12345',
+              applicantName: 'Maya Mentor',
+              maskedEmail: 'ma***@example.com',
+              expiresAt: '2027-01-01T00:00:00.000Z',
+            }),
+          );
+        }
+        if (url === '/api/auth/mentor/invitations/complete') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.mode === 'register') {
+            return Promise.resolve(Response.json({ status: 'active', roles: ['mentor'] }, { status: 201 }));
+          }
+          if (body.mode === 'link') {
+            return Promise.resolve(Response.json({ status: 'linked', roles: ['student', 'mentor'] }));
+          }
+        }
+        if (url === '/api/auth/refresh') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('student-1'),
+              user: {
+                subject: 'student-1',
+                fullName: 'Maya Mentor',
+                email: 'maya@example.com',
+                role: 'mentor',
+                roles: ['student', 'mentor'],
+              },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    const newView = render(
+      <MemoryRouter initialEntries={[`/mentor/register?token=${inviteToken}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByText('MNT-INV12345', { exact: false });
+    fireEvent.change(screen.getByLabelText(/^Password$/i, { selector: 'input' }), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.change(screen.getByLabelText(/^Confirm password$/i, { selector: 'input' }), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Complete mentor registration/i }));
+    await screen.findByRole('heading', { name: /Mentor registration complete/i });
+    newView.unmount();
+
+    // Existing authenticated Student links Mentor role
+    await restore();
+
+    render(
+      <MemoryRouter initialEntries={[`/mentor/register?token=${inviteToken}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const linkBtn = await screen.findByRole('button', { name: /Link Mentor role to my existing account/i });
+    fireEvent.click(linkBtn);
+    await screen.findByText(/Your existing Student account now includes the Mentor role/i);
+  });
+
+  it('provides independent Show/Hide password toggles across Login, Signup, ResetPassword, and MentorInvitationRegister without submitting forms', async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.startsWith('/api/auth/mentor/invitations/validate')) {
+        return Promise.resolve(
+          Response.json({
+            valid: true,
+            applicationRef: 'MNT-EYE12345',
+            applicantName: 'Maya Mentor',
+            maskedEmail: 'ma***@example.com',
+            expiresAt: '2027-01-01T00:00:00.000Z',
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Login
+    const loginView = render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const loginPw = screen.getByLabelText(/^Password$/i) as HTMLInputElement;
+    expect(loginPw.type).toBe('password');
+    fireEvent.change(loginPw, { target: { value: 'SecretPass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
+    expect(loginPw.type).toBe('text');
+    expect(loginPw.value).toBe('SecretPass123!');
+    fireEvent.click(screen.getByRole('button', { name: 'Hide password' }));
+    expect(loginPw.type).toBe('password');
+    expect(fetchMock).not.toHaveBeenCalled();
+    loginView.unmount();
+
+    // 2. Student Signup (independent toggles)
+    const signupView = render(
+      <MemoryRouter initialEntries={['/signup']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const stuPw = screen.getByLabelText(/^Password/i) as HTMLInputElement;
+    const stuConfirm = screen.getByLabelText(/Re-enter password/i) as HTMLInputElement;
+    expect(stuPw.type).toBe('password');
+    expect(stuConfirm.type).toBe('password');
+    fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
+    expect(stuPw.type).toBe('text');
+    expect(stuConfirm.type).toBe('password');
+    fireEvent.click(screen.getByRole('button', { name: 'Show confirm password' }));
+    expect(stuConfirm.type).toBe('text');
+    expect(fetchMock).not.toHaveBeenCalled();
+    signupView.unmount();
+
+    // 3. ResetPassword (independent toggles)
+    const resetView = render(
+      <MemoryRouter initialEntries={['/reset-password?token=' + 'c'.repeat(64)]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const resetPw = screen.getByLabelText(/^New password$/i) as HTMLInputElement;
+    const resetConfirm = screen.getByLabelText(/Confirm new password/i) as HTMLInputElement;
+    expect(resetPw.type).toBe('password');
+    expect(resetConfirm.type).toBe('password');
+    fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
+    expect(resetPw.type).toBe('text');
+    expect(resetConfirm.type).toBe('password');
+    resetView.unmount();
+
+    // 4. MentorInvitationRegister (independent toggles)
+    const inviteToken = 'd'.repeat(64);
+    const invView = render(
+      <MemoryRouter initialEntries={[`/mentor/register?token=${inviteToken}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const invPw = (await screen.findByLabelText(/^Password$/i, { selector: 'input' })) as HTMLInputElement;
+    const invConfirm = screen.getByLabelText(/^Confirm password$/i, { selector: 'input' }) as HTMLInputElement;
+    expect(invPw.type).toBe('password');
+    expect(invConfirm.type).toBe('password');
+    fireEvent.change(invPw, { target: { value: 'MentorPass123!' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
+    expect(invPw.type).toBe('text');
+    expect(invConfirm.type).toBe('password');
+    expect(invPw.value).toBe('MentorPass123!');
+    fireEvent.click(screen.getByRole('button', { name: 'Show confirm password' }));
+    expect(invConfirm.type).toBe('text');
+    expect(fetchMock).toHaveBeenCalledTimes(1); // Only the initial validate GET
+    invView.unmount();
+  });
+
+  it('allows activated Mentor login to /mentor without OTP and omits obsolete Mentor email verification link on 403', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url === '/api/auth/login') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (body.email === 'pending@example.com') {
+            return Promise.resolve(
+              Response.json({ error: 'Mentor application is pending.', status: 'pending' }, { status: 403 }),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: createJwt('mentor-active'),
+              user: {
+                subject: 'mentor-active',
+                fullName: 'Active Mentor',
+                email: 'active.mentor@example.com',
+                username: 'active-mentor',
+                role: 'mentor',
+                roles: ['mentor'],
+              },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'pending@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Log in$/i }));
+    await screen.findByText(/Your mentor application is pending administrator review/i);
+    expect(screen.queryByText(/Mentor email verification/i)).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'active.mentor@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Log in$/i }));
+    await screen.findByText(/Approved & Verified/i);
   });
 });

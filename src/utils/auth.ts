@@ -1,6 +1,7 @@
 import { clearAccessToken, getAccessTokenClaims, getAccessTokenSubject } from "./accessToken";
 
-export type UserRole = "student" | "mentor" | "admin";
+export const SUPPORTED_ROLES = ["student", "mentor", "admin"] as const;
+export type UserRole = (typeof SUPPORTED_ROLES)[number];
 
 export interface DevCraftUser {
   subject?: string;
@@ -10,8 +11,52 @@ export interface DevCraftUser {
   email: string;
   username: string;
   role?: UserRole;
+  roles?: UserRole[];
   title?: string;
   skills?: string[];
+}
+
+export function isValidRole(value: unknown): value is UserRole {
+  return (
+    typeof value === "string" &&
+    (SUPPORTED_ROLES as readonly string[]).includes(value)
+  );
+}
+
+export function resolveUserRoles(user: {
+  roles?: unknown;
+  role?: unknown;
+}): UserRole[] {
+  // Never fall back to legacy `role` when `roles` is explicitly present (even empty).
+  if (user.roles !== undefined && user.roles !== null) {
+    if (!Array.isArray(user.roles)) return [];
+    const seen = new Set<UserRole>();
+    const resolved: UserRole[] = [];
+    for (const entry of user.roles) {
+      if (!isValidRole(entry)) return [];
+      if (!seen.has(entry)) {
+        seen.add(entry);
+        resolved.push(entry);
+      }
+    }
+    return resolved;
+  }
+  return isValidRole(user.role) ? [user.role] : [];
+}
+
+export function primaryUserRole(
+  roles: readonly UserRole[],
+): UserRole | undefined {
+  if (roles.includes("admin")) return "admin";
+  if (roles.includes("mentor")) return "mentor";
+  return roles[0];
+}
+
+export function userHasRole(
+  user: { roles?: unknown; role?: unknown },
+  role: UserRole,
+): boolean {
+  return resolveUserRoles(user).includes(role);
 }
 
 export const DEFAULT_USER: DevCraftUser = {
@@ -45,6 +90,8 @@ function userFromTokenClaims(): DevCraftUser | null {
     .slice(0, 2)
     .join("")
     .toUpperCase();
+  const roles = resolveUserRoles({ roles: claims.roles, role: claims.role });
+  const role = primaryUserRole(roles);
   return {
     subject,
     firstName,
@@ -52,8 +99,11 @@ function userFromTokenClaims(): DevCraftUser | null {
     initials,
     email,
     username:
-      (typeof claims.username === "string" && claims.username) ||
-      (email ? email.split("@")[0] : ""),
+      typeof claims.username === "string" && claims.username.trim()
+        ? claims.username.trim()
+        : "",
+    role,
+    roles,
   };
 }
 

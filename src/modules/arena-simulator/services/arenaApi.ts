@@ -5,6 +5,7 @@ import type {
   LeaderboardPeriod,
   LeaderboardResponseDTO,
   ProgressDTO,
+  RewardStateListDTO,
   SessionAttemptDTO,
   SessionDTO,
   SessionStartResponseDTO,
@@ -278,6 +279,9 @@ export function createArenaApiClient(config?: Pick<ApiRequestOptions, 'baseUrl' 
 
     listSessions: (limit = 20) =>
       call<{ items: SessionDTO[] }>(`/api/v1/arena/sessions?limit=${limit}`),
+
+    getMyRewardStates: () =>
+      call<RewardStateListDTO>('/api/v1/arena/sessions/reward-states'),
 
     submitAttempt: (
       sessionId: string,

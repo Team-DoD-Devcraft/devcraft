@@ -3,6 +3,7 @@ import type {
   Attempt,
   Challenge,
   ChallengeFilters,
+  ChallengeRewardStateDTO,
   CompletedRun,
   LeaderboardPeriod,
   Profile,
@@ -29,6 +30,7 @@ export interface ArenaContextValue {
   lastRun: CompletedRun | null;
   lastAttempt: SessionAttemptDTO | null;
   completedIds: string[];
+  rewardStates: Record<string, ChallengeRewardStateDTO>;
   profile: Profile;
   xpHistory: XpHistoryItem[];
   badges: Array<{ badgeKey: string; badgeName: string; threshold: number; earned: boolean; grantedAt: string | null }>;
