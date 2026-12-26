@@ -80,6 +80,7 @@ export interface ApiRequestOptions {
   baseUrl?: string;
   tokenProvider?: () => string | null;
   onUnauthorized?: (token: string) => void;
+  skipUnauthorizedCallback?: boolean;
   fetchImpl?: typeof fetch;
 }
 
@@ -119,7 +120,7 @@ export async function arenaRequest<T>(path: string, options: ApiRequestOptions =
   if (tokenProvider() !== token) throw new ArenaApiError(401, 'unauthorized', 'Authentication changed during this request.');
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 && !options.skipUnauthorizedCallback) {
       const onUnauthorized = options.onUnauthorized ?? (options.tokenProvider ? undefined : rejectAccessToken);
       onUnauthorized?.(token);
     }
@@ -281,7 +282,9 @@ export function createArenaApiClient(config?: Pick<ApiRequestOptions, 'baseUrl' 
       call<{ items: SessionDTO[] }>(`/api/v1/arena/sessions?limit=${limit}`),
 
     getMyRewardStates: () =>
-      call<RewardStateListDTO>('/api/v1/arena/sessions/reward-states'),
+      call<RewardStateListDTO>('/api/v1/arena/sessions/reward-states', {
+        skipUnauthorizedCallback: true,
+      }),
 
     submitAttempt: (
       sessionId: string,

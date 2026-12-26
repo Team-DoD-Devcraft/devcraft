@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
-import { Link, Navigate, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { EyeIcon, EyeOffIcon } from 'lucide-react';
 import { AuthLayout } from '../components/AuthLayout';
 import { getAccessToken } from '../../../utils/accessToken';
@@ -25,8 +25,8 @@ class ApiError extends Error {
 }
 async function readJsonSafely(response: Response, signal?: AbortSignal) {
   if (signal?.aborted) throw new Error('Request timed out. Please try again.');
-  return new Promise<Record<string, unknown>>((resolve) => {
-    const onAbort = () => resolve({});
+  return new Promise<Record<string, unknown>>((resolve, reject) => {
+    const onAbort = () => reject(new Error('Request timed out. Please try again.'));
     signal?.addEventListener('abort', onAbort, { once: true });
     response.json().then(
       (data) => {
@@ -35,6 +35,10 @@ async function readJsonSafely(response: Response, signal?: AbortSignal) {
       },
       () => {
         signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted) {
+          reject(new Error('Request timed out. Please try again.'));
+          return;
+        }
         resolve({});
       },
     );
@@ -177,13 +181,21 @@ export function MentorConfirmation() {
   );
 }
 
+function extractInvitationToken(search: string, hash: string): string {
+  const fromQuery = new URLSearchParams(search).get('token')?.trim();
+  if (fromQuery) return fromQuery;
+  const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  return new URLSearchParams(cleanHash).get('token')?.trim() ?? '';
+}
+
 export function MentorInvitationRegister() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const token = searchParams.get('token')?.trim() ?? '';
+  const location = useLocation();
+  const [token] = useState(() => extractInvitationToken(location.search, location.hash));
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
   const isSignedIn = authenticated() && Boolean(user.subject);
 
+  const [sessionRestoring, setSessionRestoring] = useState(() => !authenticated());
   const [validating, setValidating] = useState(true);
   const [invitation, setInvitation] = useState<{
     applicationRef: string;
@@ -201,6 +213,40 @@ export function MentorInvitationRegister() {
   const [accountExistsLinkRequired, setAccountExistsLinkRequired] = useState(false);
   const [busy, setBusy] = useState(false);
   const [completedMode, setCompletedMode] = useState<'register' | 'link' | null>(null);
+  const [linkedSubject, setLinkedSubject] = useState<string | null>(null);
+  const [linkAdoptionError, setLinkAdoptionError] = useState('');
+  const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && (window.location.search || window.location.hash)) {
+      window.history.replaceState(window.history.state, '', window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authenticated()) {
+      setSessionRestoring(false);
+      return;
+    }
+    let active = true;
+    setSessionRestoring(true);
+    void restore().finally(() => {
+      if (active && mountedRef.current) {
+        setSessionRestoring(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!token) {
@@ -208,14 +254,24 @@ export function MentorInvitationRegister() {
       setValidationError('This mentor invitation link is invalid, expired, or has already been used.');
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
     setValidating(true);
     setValidationError('');
     void fetch(`/api/auth/mentor/invitations/validate?token=${encodeURIComponent(token)}`, {
+      signal: controller.signal,
       headers: { 'X-DevCraft-Request': '1' },
     })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw new Error('Request timed out. Please try again.');
+        }
+        throw err;
+      })
       .then(async (res) => {
-        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        const data = await readJsonSafely(res, controller.signal);
         if (!res.ok || data.valid !== true) {
           throw new Error(
             typeof data.error === 'string'
@@ -223,7 +279,7 @@ export function MentorInvitationRegister() {
               : 'This mentor invitation link is invalid, expired, or has already been used.',
           );
         }
-        if (!cancelled) {
+        if (mountedRef.current && !controller.signal.aborted) {
           setInvitation({
             applicationRef: String(data.applicationRef ?? ''),
             applicantName: String(data.applicantName ?? ''),
@@ -233,21 +289,23 @@ export function MentorInvitationRegister() {
         }
       })
       .catch((e) => {
-        if (!cancelled) {
+        if (mountedRef.current) {
           setValidationError(messageOf(e));
         }
       })
       .finally(() => {
-        if (!cancelled) setValidating(false);
+        window.clearTimeout(timeoutId);
+        if (mountedRef.current) setValidating(false);
       });
     return () => {
-      cancelled = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [token]);
 
   async function completeNewAccount(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (busy) return;
+    if (submittingRef.current || busy) return;
     if (password.length < 12 || password.length > 256) {
       setError('Password must be between 12 and 256 characters.');
       return;
@@ -260,12 +318,18 @@ export function MentorInvitationRegister() {
       setError('Accept the mentor registration terms and privacy notice.');
       return;
     }
+    submittingRef.current = true;
     setBusy(true);
     setError('');
     setAccountExistsLinkRequired(false);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
     try {
       const res = await fetch('/api/auth/mentor/invitations/complete', {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json', 'X-DevCraft-Request': '1' },
         body: JSON.stringify({
           token,
@@ -274,8 +338,14 @@ export function MentorInvitationRegister() {
           confirmPassword,
           terms: true,
         }),
+      }).catch((err: unknown) => {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw new Error('Request timed out. Please try again.');
+        }
+        throw err;
       });
-      const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+      const data = (await readJsonSafely(res, controller.signal)) as { error?: string; code?: string };
+      if (!mountedRef.current) return;
       if (!res.ok) {
         if (data.code === 'ACCOUNT_EXISTS_LINK_REQUIRED') {
           setAccountExistsLinkRequired(true);
@@ -284,28 +354,89 @@ export function MentorInvitationRegister() {
       }
       setCompletedMode('register');
     } catch (err) {
-      setError(messageOf(err));
+      if (mountedRef.current) setError(messageOf(err));
     } finally {
-      setBusy(false);
+      window.clearTimeout(timeoutId);
+      submittingRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
+  }
+
+  async function adoptLinkedSession(expectedSubject: string): Promise<boolean> {
+    setLinkAdoptionError('');
+    await restore();
+    if (!mountedRef.current) return false;
+    const adoptedUser = getStoredUser();
+    if (!authenticated() || !adoptedUser.subject) {
+      setLinkAdoptionError(
+        'Your Mentor role was linked to your account, but this session could not be refreshed automatically. Refresh your session or sign in again to access your Mentor workspace.',
+      );
+      return false;
+    }
+    if (adoptedUser.subject !== expectedSubject) {
+      setLinkAdoptionError(
+        'Your Mentor role was linked, but the active browser session belongs to a different account. Sign in with the linked account to continue.',
+      );
+      return false;
+    }
+    if (!userHasRole(adoptedUser, 'mentor')) {
+      setLinkAdoptionError(
+        'Your Mentor role was linked, but your current browser session has not yet adopted the Mentor role. Refresh your session or sign in again.',
+      );
+      return false;
+    }
+    setCompletedMode('link');
+    return true;
   }
 
   async function linkExistingAccount() {
-    if (busy) return;
+    if (submittingRef.current || busy) return;
+    if (linkedSubject) {
+      submittingRef.current = true;
+      setBusy(true);
+      try {
+        await adoptLinkedSession(linkedSubject);
+      } finally {
+        submittingRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+      return;
+    }
+    const targetSubject = user.subject;
+    if (!targetSubject) {
+      setError('Sign in to your existing DevCraft Student account to link your Mentor role.');
+      return;
+    }
+    submittingRef.current = true;
     setBusy(true);
     setError('');
+    setLinkAdoptionError('');
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
     try {
-      await api('mentor/invitations/complete', { token, mode: 'link' });
-      await restore();
-      setCompletedMode('link');
+      await api('mentor/invitations/complete', { token, mode: 'link' }, controller.signal);
+      if (!mountedRef.current) return;
+      setLinkedSubject(targetSubject);
+      await adoptLinkedSession(targetSubject);
     } catch (err) {
-      setError(messageOf(err));
+      if (!mountedRef.current) return;
+      if (err instanceof ApiError) {
+        setError(messageOf(err));
+      } else {
+        setError(
+          `${messageOf(err)} Refresh the page or check your account before retrying to avoid repeating a completed link.`,
+        );
+      }
     } finally {
-      setBusy(false);
+      window.clearTimeout(timeoutId);
+      submittingRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
-  const loginRedirectUrl = `/login?redirect=${encodeURIComponent(`/mentor/register?token=${token}`)}`;
+  const loginRedirectUrl = `/login?redirect=${encodeURIComponent(`/mentor/register#token=${encodeURIComponent(token)}`)}`;
 
   return (
     <AuthLayout
@@ -319,7 +450,7 @@ export function MentorInvitationRegister() {
             : 'Use your approved invitation to activate your DevCraft Mentor access.'
       }
     >
-      {validating ? (
+      {validating || sessionRestoring ? (
         <p role="status" className="text-sm text-muted">Validating mentor invitation…</p>
       ) : validationError || !invitation ? (
         <div className="space-y-4">
@@ -350,6 +481,28 @@ export function MentorInvitationRegister() {
               Continue to login
             </Link>
           )}
+        </div>
+      ) : linkedSubject ? (
+        <div className="space-y-4">
+          <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            {linkAdoptionError || 'Your Mentor role was linked, but your browser session needs to be refreshed.'}
+          </p>
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void linkExistingAccount()}
+              className={button + ' w-full'}
+            >
+              {busy ? 'Refreshing session…' : 'Refresh session'}
+            </button>
+            <Link
+              to={`/login?redirect=${encodeURIComponent('/mentor')}`}
+              className="rounded-xl border border-line bg-white px-4 py-3 text-center text-sm font-semibold text-ink hover:bg-subtle"
+            >
+              Sign in again
+            </Link>
+          </div>
         </div>
       ) : (
         <div className="space-y-5">

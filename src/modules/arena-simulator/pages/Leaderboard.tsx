@@ -244,8 +244,18 @@ export function Leaderboard() {
                   {you ? `#${you.rank}` : '—'}
                 </span>
                 <div className="flex flex-1 items-center gap-3 px-3">
-                  <Avatar name={profile.username} highlight />
-                  <span className="font-semibold text-ink">{profile.username} (You)</span>
+                  <Avatar
+                    name={
+                      profile.username ||
+                      (profile.fullName && profile.fullName !== 'Arena Learner' ? profile.fullName : 'Learner')
+                    }
+                    highlight
+                  />
+                  <span className="font-semibold text-ink">
+                    {(profile.username ||
+                      (profile.fullName && profile.fullName !== 'Arena Learner' ? profile.fullName : 'Learner'))}{' '}
+                    (You)
+                  </span>
                 </div>
                 <span className="mr-10 rounded-lg bg-white px-3 py-1.5 font-mono text-sm font-semibold text-brand-700">
                   Lv {levelInfo(profile.totalXp).level}

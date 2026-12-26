@@ -127,7 +127,12 @@ export function roleHome(role?: UserRole) {
 export function resolvePostAuthRedirect(
   destination: string,
   role?: UserRole,
+  roles?: readonly UserRole[],
 ): string {
+  const isStudent = Array.isArray(roles) && roles.includes("student");
+  if (isStudent) {
+    return destination === "/dashboard" ? "/dashboard" : destination;
+  }
   if (role === "mentor") return roleHome("mentor");
   return destination === "/dashboard" ? roleHome(role) : destination;
 }

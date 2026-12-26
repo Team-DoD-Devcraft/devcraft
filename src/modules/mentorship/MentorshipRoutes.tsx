@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { getStoredUser } from '../../utils/auth';
+import { getStoredUser, userHasRole } from '../../utils/auth';
 import { MentorshipTabs } from './components/MentorshipTabs';
 import { MyRewards } from './pages/MyRewards';
 import { CoinWallet } from './pages/CoinWallet';
@@ -14,11 +14,18 @@ import { MentorSessions } from './pages/mentor/MentorSessions';
 import { MentorAvailability } from './pages/mentor/MentorAvailability';
 import { MentorPricing } from './pages/mentor/MentorPricing';
 
+function isMentorOnlyUser(): boolean {
+  const user = getStoredUser();
+  // Keep Student+Mentor accounts in learner workflows and do not auto-grant Mentor Hub
+  // until the Mentorship backend verifies Central Auth bearer tokens and subject ownership.
+  return userHasRole(user, 'mentor') && !userHasRole(user, 'student');
+}
+
 export function MentorshipRoutes() {
-  const [isMentor, setIsMentor] = useState(() => getStoredUser()?.role === 'mentor');
+  const [isMentor, setIsMentor] = useState(isMentorOnlyUser);
 
   useEffect(() => {
-    const syncRole = () => setIsMentor(getStoredUser()?.role === 'mentor');
+    const syncRole = () => setIsMentor(isMentorOnlyUser());
     window.addEventListener('devcraft_user_changed', syncRole);
     window.addEventListener('storage', syncRole);
     return () => {

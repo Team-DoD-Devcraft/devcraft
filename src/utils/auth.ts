@@ -1,4 +1,10 @@
-import { clearAccessToken, getAccessTokenClaims, getAccessTokenSubject } from "./accessToken";
+import {
+  clearAccessToken,
+  getAccessToken,
+  getAccessTokenClaims,
+  getAccessTokenSubject,
+  subscribeAccessToken,
+} from "./accessToken";
 
 export const SUPPORTED_ROLES = ["student", "mentor", "admin"] as const;
 export type UserRole = (typeof SUPPORTED_ROLES)[number];
@@ -67,10 +73,16 @@ export const DEFAULT_USER: DevCraftUser = {
   username: "",
 };
 let profile: DevCraftUser = DEFAULT_USER;
+let cachedToken: string | null = null;
+let cachedTokenUser: DevCraftUser | null = null;
 
 export function subscribeStoredUser(listener: () => void): () => void {
   window.addEventListener("devcraft_user_changed", listener);
-  return () => window.removeEventListener("devcraft_user_changed", listener);
+  const stopToken = subscribeAccessToken(listener);
+  return () => {
+    window.removeEventListener("devcraft_user_changed", listener);
+    stopToken();
+  };
 }
 
 function userFromTokenClaims(): DevCraftUser | null {
@@ -81,7 +93,7 @@ function userFromTokenClaims(): DevCraftUser | null {
   const rawName =
     (typeof claims.fullName === "string" && claims.fullName.trim()) ||
     (typeof claims.name === "string" && claims.name.trim()) ||
-    (email ? email.split("@")[0] : "");
+    "";
   if (!subject && !rawName && !email) return null;
   const parts = rawName.split(/\s+/).filter(Boolean);
   const firstName = parts[0] || "";
@@ -112,10 +124,29 @@ export function getStoredUser(): DevCraftUser {
   if (profile.subject && profile.subject === activeSubject) {
     return profile;
   }
-  return userFromTokenClaims() ?? DEFAULT_USER;
+  const token = getAccessToken();
+  if (!token) {
+    cachedToken = null;
+    cachedTokenUser = null;
+    return DEFAULT_USER;
+  }
+  if (token === cachedToken && cachedTokenUser) {
+    return cachedTokenUser;
+  }
+  const derived = userFromTokenClaims();
+  if (!derived) {
+    cachedToken = null;
+    cachedTokenUser = null;
+    return DEFAULT_USER;
+  }
+  cachedToken = token;
+  cachedTokenUser = derived;
+  return derived;
 }
 
 export function saveStoredUser(user: Partial<DevCraftUser>): DevCraftUser {
+  cachedToken = null;
+  cachedTokenUser = null;
   profile = {
     ...(profile.subject === user.subject ? profile : DEFAULT_USER),
     ...user,
@@ -127,6 +158,8 @@ export function saveStoredUser(user: Partial<DevCraftUser>): DevCraftUser {
 }
 
 export function clearStoredUser(): void {
+  cachedToken = null;
+  cachedTokenUser = null;
   profile = DEFAULT_USER;
   clearAccessToken();
   window.dispatchEvent(

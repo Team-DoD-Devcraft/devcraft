@@ -48,8 +48,9 @@ export function Login() {
     setErrorStatus(undefined);
     try {
       await establish("login", { email, password });
-      const role = primaryUserRole(resolveUserRoles(getStoredUser()));
-      navigate(resolvePostAuthRedirect(destination, role), { replace: true });
+      const roles = resolveUserRoles(getStoredUser());
+      const role = primaryUserRole(roles);
+      navigate(resolvePostAuthRedirect(destination, role, roles), { replace: true });
     } catch (err) {
       setErrorStatus(authErrorStatus(err));
       setError(err instanceof Error ? err.message : "Request failed.");

@@ -55,12 +55,14 @@ export function AppRoutes() {
           <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/admin/mentors" element={<Navigate to="/admin/central-auth/mentors" replace />} />
           <Route path="/mentor/register" element={<MentorInvitationRegister />} />
-          <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
           <Route path="/mentor/signup" element={<Navigate to="/signup?type=mentor" replace />} />
           <Route path="/mentor/confirmation" element={<MentorConfirmation />} />
           <Route path="/mentor/verify" element={<MentorVerify />} />
           <Route element={<AuthenticatedRoute />}>
-          <Route element={<RoleRoute role="mentor" />}><Route path="/mentor" element={<MentorHome />} /></Route>
+          <Route element={<RoleRoute role="mentor" />}>
+            <Route path="/mentor" element={<MentorHome />} />
+            <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
+          </Route>
           <Route element={<RoleRoute role="admin" />}><Route path="/admin/central-auth/mentors" element={<MentorAdmin />} /></Route>
           <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
           <Route element={<AppShell />}>
@@ -70,6 +72,7 @@ export function AppRoutes() {
               <Route path="/arena/*" element={<ArenaFeature />} />
               <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
               <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
+              <Route path="/mentorship/*" element={<MentorshipRoutes />} />
             </Route>
 
             {/* Feature 01: Guided Coding Workspace */}
@@ -99,7 +102,6 @@ export function AppRoutes() {
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community/*" element={<ComingSoon />} />
-            <Route path="/mentorship/*" element={<MentorshipRoutes />} />
 
             {/* Utility Pages */}
             <Route path="/settings" element={<ComingSoon />} />

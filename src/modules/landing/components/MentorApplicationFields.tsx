@@ -28,6 +28,7 @@ interface MentorApplicationFieldsProps {
   initialLastName?: string;
   initialContactNumber?: string;
   initialEmail?: string;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 export function MentorApplicationFields({
@@ -35,6 +36,7 @@ export function MentorApplicationFields({
   initialLastName = "",
   initialContactNumber = "",
   initialEmail = "",
+  onBusyChange,
 }: MentorApplicationFieldsProps) {
   const navigate = useNavigate();
   const [firstName, setFirstName] = useState(initialFirstName);
@@ -127,6 +129,7 @@ export function MentorApplicationFields({
 
     submittingRef.current = true;
     setBusy(true);
+    onBusyChange?.(true);
     setError("");
     try {
       const cv = await new Promise<string>((resolve, reject) => {
@@ -182,6 +185,7 @@ export function MentorApplicationFields({
     } finally {
       submittingRef.current = false;
       setBusy(false);
+      onBusyChange?.(false);
     }
   }
 

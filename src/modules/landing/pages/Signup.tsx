@@ -46,7 +46,9 @@ export function Signup() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mentorBusy, setMentorBusy] = useState(false);
   const submittingRef = useRef(false);
+  const isSubmitting = busy || mentorBusy;
 
   useEffect(() => {
     const paramType = searchParams.get("type");
@@ -113,11 +115,12 @@ export function Signup() {
         contactNumber: trimmedPhone,
         ...(trimmedUsername ? { username: trimmedUsername } : {}),
       });
-      navigate("/verify-email", {
+      navigate(`/verify-email${searchParams.get("redirect") ? redirectQuery : ""}`, {
         replace: true,
         state: {
           email: result.email,
           delivery: result.delivery,
+          redirect: destination,
         },
       });
     } catch (err) {
@@ -141,13 +144,15 @@ export function Signup() {
         <div className="mt-2 grid grid-cols-2 gap-3">
           <button
             type="button"
+            disabled={isSubmitting}
             aria-label="Student account"
             aria-pressed={accountType === "student"}
             onClick={() => {
+              if (isSubmitting) return;
               setAccountType("student");
               setError("");
             }}
-            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60 ${
               accountType === "student"
                 ? "border-brand bg-brand/5 ring-2 ring-brand/20"
                 : "border-line bg-white hover:bg-subtle"
@@ -169,13 +174,15 @@ export function Signup() {
 
           <button
             type="button"
+            disabled={isSubmitting}
             aria-label="Mentor account"
             aria-pressed={accountType === "mentor"}
             onClick={() => {
+              if (isSubmitting) return;
               setAccountType("mentor");
               setError("");
             }}
-            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all ${
+            className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60 ${
               accountType === "mentor"
                 ? "border-brand bg-brand/5 ring-2 ring-brand/20"
                 : "border-line bg-white hover:bg-subtle"
@@ -203,6 +210,7 @@ export function Signup() {
           initialLastName={lastName}
           initialContactNumber={contactNumber}
           initialEmail={email}
+          onBusyChange={setMentorBusy}
         />
       ) : (
       <>

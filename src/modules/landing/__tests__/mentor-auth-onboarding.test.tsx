@@ -11,10 +11,14 @@ import { AuthCallback } from '../pages/AuthCallback';
 import { Login } from '../pages/Login';
 import { MentorAdmin, MentorHome, MentorVerify, RoleRoute } from '../pages/MentorOnboarding';
 
-function createJwt(subject: string, expOffsetSeconds = 3600): string {
+function createJwt(
+  subject: string,
+  expOffsetSeconds = 3600,
+  extraClaims: Record<string, unknown> = {},
+): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=/g, '');
   const payload = btoa(
-    JSON.stringify({ sub: subject, exp: Math.floor(Date.now() / 1000) + expOffsetSeconds }),
+    JSON.stringify({ sub: subject, exp: Math.floor(Date.now() / 1000) + expOffsetSeconds, ...extraClaims }),
   ).replace(/=/g, '');
   return `${header}.${payload}.sig`;
 }
@@ -2777,6 +2781,7 @@ describe('Central Auth mentor onboarding & security regressions', () => {
 
   it('completes invitation-based mentor registration and existing student account linking on /mentor/register', async () => {
     const inviteToken = 'b'.repeat(64);
+    let allowStudentRefresh = false;
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string, init?: RequestInit) => {
@@ -2801,6 +2806,9 @@ describe('Central Auth mentor onboarding & security regressions', () => {
           }
         }
         if (url === '/api/auth/refresh') {
+          if (!allowStudentRefresh) {
+            return Promise.resolve(Response.json({ error: 'Not signed in' }, { status: 401 }));
+          }
           return Promise.resolve(
             Response.json({
               accessToken: createJwt('student-1'),
@@ -2832,6 +2840,7 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     newView.unmount();
 
     // Existing authenticated Student links Mentor role
+    allowStudentRefresh = true;
     await restore();
 
     render(
@@ -2929,7 +2938,9 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(invPw.value).toBe('MentorPass123!');
     fireEvent.click(screen.getByRole('button', { name: 'Show confirm password' }));
     expect(invConfirm.type).toBe('text');
-    expect(fetchMock).toHaveBeenCalledTimes(1); // Only the initial validate GET
+    expect(
+      fetchMock.mock.calls.some(([u]) => String(u).includes('/mentor/invitations/complete')),
+    ).toBe(false);
     invView.unmount();
   });
 
@@ -2976,6 +2987,383 @@ describe('Central Auth mentor onboarding & security regressions', () => {
 
     fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'active.mentor@example.com' } });
     fireEvent.click(screen.getByRole('button', { name: /^Log in$/i }));
+    await screen.findByText(/Approved & Verified/i);
+  });
+
+  it('returns referentially stable getStoredUser snapshots and restores session on invitation reload while stripping token from URL', async () => {
+    const studentToken = createJwt('student-reload', 3600, {
+      email: 'student.reload@example.com',
+      fullName: 'Reload Student',
+      roles: ['student'],
+      role: 'student',
+    });
+    setAccessToken(studentToken);
+    expect(getStoredUser()).toBe(getStoredUser());
+
+    window.history.replaceState({}, '', '/mentor/register?token=' + 'a'.repeat(64));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/refresh') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: studentToken,
+              user: {
+                subject: 'student-reload',
+                fullName: 'Reload Student',
+                email: 'student.reload@example.com',
+                role: 'student',
+                roles: ['student'],
+              },
+            }),
+          );
+        }
+        if (url.startsWith('/api/auth/mentor/invitations/validate')) {
+          return Promise.resolve(
+            Response.json({
+              valid: true,
+              applicationRef: 'APP-RELOAD',
+              applicantName: 'Reload Student',
+              maskedEmail: 'st***@example.com',
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/mentor/register?token=${'a'.repeat(64)}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText(/Signed in as student\.reload@example\.com/i);
+    expect(screen.getByRole('button', { name: /Link Mentor role to my existing account/i })).toBeTruthy();
+    expect(window.location.search).toBe('');
+  });
+
+  it('separates invitation linking from session adoption across success, deferred/terminal refresh, missing role, and mismatched subject', async () => {
+    const tokenHex = 'b'.repeat(64);
+    const studentToken = createJwt('stu-1', 3600, {
+      email: 'stu1@example.com',
+      fullName: 'Student One',
+      roles: ['student'],
+      role: 'student',
+    });
+    const linkedMentorToken = createJwt('stu-1', 3600, {
+      email: 'stu1@example.com',
+      fullName: 'Student One',
+      roles: ['student', 'mentor'],
+      role: 'mentor',
+    });
+    const otherSubjectToken = createJwt('other-sub', 3600, {
+      email: 'other@example.com',
+      fullName: 'Other User',
+      roles: ['mentor'],
+      role: 'mentor',
+    });
+
+    type RefreshBehavior = '500' | '401' | 'missing-role' | 'wrong-subject' | 'ok';
+    let refreshBehavior: RefreshBehavior = '500';
+    let linkCalls = 0;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/login') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: studentToken,
+              user: { subject: 'stu-1', fullName: 'Student One', email: 'stu1@example.com', role: 'student', roles: ['student'] },
+            }),
+          );
+        }
+        if (url.startsWith('/api/auth/mentor/invitations/validate')) {
+          return Promise.resolve(
+            Response.json({
+              valid: true,
+              applicationRef: 'APP-LINK',
+              applicantName: 'Student One',
+              maskedEmail: 'st***@example.com',
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            }),
+          );
+        }
+        if (url === '/api/auth/mentor/invitations/complete') {
+          linkCalls += 1;
+          return Promise.resolve(Response.json({ status: 'linked', roles: ['student', 'mentor'] }));
+        }
+        if (url === '/api/auth/refresh') {
+          if (refreshBehavior === '500') {
+            return Promise.resolve(Response.json({ error: 'transient error' }, { status: 500 }));
+          }
+          if (refreshBehavior === '401') {
+            return Promise.resolve(Response.json({ error: 'expired' }, { status: 401 }));
+          }
+          if (refreshBehavior === 'missing-role') {
+            return Promise.resolve(
+              Response.json({
+                accessToken: studentToken,
+                user: { subject: 'stu-1', fullName: 'Student One', email: 'stu1@example.com', role: 'student', roles: ['student'] },
+              }),
+            );
+          }
+          if (refreshBehavior === 'wrong-subject') {
+            return Promise.resolve(
+              Response.json({
+                accessToken: otherSubjectToken,
+                user: { subject: 'other-sub', fullName: 'Other User', email: 'other@example.com', role: 'mentor', roles: ['mentor'] },
+              }),
+            );
+          }
+          return Promise.resolve(
+            Response.json({
+              accessToken: linkedMentorToken,
+              user: { subject: 'stu-1', fullName: 'Student One', email: 'stu1@example.com', role: 'mentor', roles: ['student', 'mentor'] },
+            }),
+          );
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    await establish('login', { email: 'stu1@example.com', password: 'CorrectHorse123!' });
+    const view = render(
+      <MemoryRouter initialEntries={[`/mentor/register#token=${tokenHex}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    const linkBtn = await screen.findByRole('button', { name: /Link Mentor role to my existing account/i });
+    fireEvent.click(linkBtn);
+
+    // 1. Deferred/transient refresh (500) shows Refresh session recovery without resubmitting complete
+    await screen.findByRole('button', { name: /Refresh session/i });
+    expect(linkCalls).toBe(1);
+    expect(screen.queryByRole('button', { name: /Continue to mentor workspace/i })).toBeNull();
+
+    // 2. Missing mentor role
+    refreshBehavior = 'missing-role';
+    fireEvent.click(screen.getByRole('button', { name: /Refresh session/i }));
+    await screen.findByRole('button', { name: /Refresh session/i });
+    expect(linkCalls).toBe(1);
+
+    // 3. Mismatched subject
+    refreshBehavior = 'wrong-subject';
+    fireEvent.click(screen.getByRole('button', { name: /Refresh session/i }));
+    await screen.findByText(/different account/i);
+    expect(linkCalls).toBe(1);
+
+    // 4. Terminal 401 failure
+    refreshBehavior = '401';
+    fireEvent.click(screen.getByRole('button', { name: /Refresh session/i }));
+    await screen.findByText(/could not be refreshed automatically/i);
+    expect(linkCalls).toBe(1);
+
+    // 5. Successful adoption shows Continue to mentor workspace
+    refreshBehavior = 'ok';
+    fireEvent.click(screen.getByRole('button', { name: /Refresh session/i }));
+    await screen.findByRole('button', { name: /Continue to mentor workspace/i });
+    expect(linkCalls).toBe(1);
+    view.unmount();
+  });
+
+  it('aborts stalled invitation validation and stalled response-body reads on deadline', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        });
+      }),
+    );
+
+    const view1 = render(
+      <MemoryRouter initialEntries={[`/mentor/register#token=${'c'.repeat(64)}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await vi.advanceTimersByTimeAsync(15000);
+    await screen.findByText(/Request timed out\. Please try again\./i);
+    view1.unmount();
+
+    // Stalled response body during complete
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url.startsWith('/api/auth/mentor/invitations/validate')) {
+          return Promise.resolve(
+            Response.json({
+              valid: true,
+              applicationRef: 'APP-DEADLINE',
+              applicantName: 'Deadline Mentor',
+              maskedEmail: 'de***@example.com',
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            }),
+          );
+        }
+        if (url === '/api/auth/mentor/invitations/complete') {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () => new Promise(() => {}),
+          } as unknown as Response);
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={[`/mentor/register#token=${'c'.repeat(64)}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const pw = (await screen.findByLabelText(/^Password$/i, { selector: 'input' })) as HTMLInputElement;
+    const confirm = screen.getByLabelText(/^Confirm password$/i, { selector: 'input' }) as HTMLInputElement;
+    fireEvent.change(pw, { target: { value: 'StrongPassword123!' } });
+    fireEvent.change(confirm, { target: { value: 'StrongPassword123!' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Complete mentor registration/i }));
+    await vi.advanceTimersByTimeAsync(15000);
+    await screen.findByText(/Request timed out\. Please try again\./i);
+    const submitBtn = screen.getByRole('button', { name: /Complete mentor registration/i }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(false);
+  });
+
+  it('disables account-type switching while submitting and preserves safe redirect through VerifyEmail to Login', async () => {
+    let resolveRegister!: (value: Response) => void;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/register') {
+          return new Promise<Response>((resolve) => {
+            resolveRegister = resolve;
+          });
+        }
+        if (url === '/api/auth/verify-email') {
+          return Promise.resolve(Response.json({ status: 'active' }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/signup?redirect=%2Farena%2Fcounter']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByLabelText(/First name/i), { target: { value: 'Ada' } });
+    fireEvent.change(screen.getByLabelText(/Last name/i), { target: { value: 'Lovelace' } });
+    fireEvent.change(screen.getByLabelText(/Contact number/i), { target: { value: '+94771234567' } });
+    fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: 'ada@example.com' } });
+    fireEvent.change(screen.getByLabelText(/^Password/i, { selector: 'input' }), { target: { value: 'StrongPassword123!' } });
+    fireEvent.change(screen.getByLabelText(/Re-enter password/i, { selector: 'input' }), { target: { value: 'StrongPassword123!' } });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: /Create student account/i }));
+
+    expect((screen.getByRole('button', { name: 'Student account' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Mentor account' }) as HTMLButtonElement).disabled).toBe(true);
+
+    resolveRegister(Response.json({ status: 'pending_verification', email: 'ada@example.com', delivery: 'sent' }, { status: 201 }));
+    await screen.findByRole('heading', { name: /Verify your email/i });
+
+    fireEvent.change(screen.getByLabelText(/Verification code/i), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Verify email$/i }));
+
+    await screen.findByRole('heading', { name: /Log in/i });
+    expect(screen.getByText(/Email verified\. You can now log in\./i)).toBeTruthy();
+    const signupLink = screen.getByRole('link', { name: /Create account/i }).getAttribute('href');
+    expect(signupLink).toContain('redirect=%2Farena%2Fcounter');
+  });
+
+  it('retains Student mentorship workflows for Student+Mentor accounts while blocking Mentor-only from Mentor Hub', async () => {
+    const dualToken = createJwt('dual-user', 3600, {
+      email: 'dual@example.com',
+      fullName: 'Dual Role',
+      roles: ['student', 'mentor'],
+      role: 'mentor',
+    });
+    const mentorOnlyToken = createJwt('mentor-only', 3600, {
+      email: 'mo@example.com',
+      fullName: 'Mentor Only',
+      roles: ['mentor'],
+      role: 'mentor',
+    });
+    let refreshToken = dualToken;
+    let refreshUser = { subject: 'dual-user', fullName: 'Dual Role', email: 'dual@example.com', role: 'mentor', roles: ['student', 'mentor'] };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/refresh') {
+          return Promise.resolve(
+            Response.json({
+              accessToken: refreshToken,
+              user: refreshUser,
+            }),
+          );
+        }
+        return Promise.resolve(
+          Response.json({
+            chats: [],
+            packages: [],
+            mentors: [],
+            sessions: [],
+            transactions: [],
+            rewards: [],
+            items: [],
+            balance: 0,
+            total: 0,
+          }),
+        );
+      }),
+    );
+
+    setAccessToken(dualToken);
+    saveStoredUser({
+      subject: 'dual-user',
+      fullName: 'Dual Role',
+      firstName: 'Dual',
+      email: 'dual@example.com',
+      username: 'dual-role',
+      role: 'mentor',
+      roles: ['student', 'mentor'],
+    });
+    await restore();
+
+    const dualView = render(
+      <MemoryRouter initialEntries={['/mentorship']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('link', { name: /Find Mentors/i });
+    expect(screen.getByRole('link', { name: /Coin Wallet/i })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /My Rewards/i })).toBeTruthy();
+    dualView.unmount();
+
+    refreshToken = mentorOnlyToken;
+    refreshUser = { subject: 'mentor-only', fullName: 'Mentor Only', email: 'mo@example.com', role: 'mentor', roles: ['mentor'] };
+    setAccessToken(mentorOnlyToken);
+    saveStoredUser({
+      subject: 'mentor-only',
+      fullName: 'Mentor Only',
+      firstName: 'Mentor',
+      email: 'mo@example.com',
+      username: 'mentor-only',
+      role: 'mentor',
+      roles: ['mentor'],
+    });
+    await restore();
+    render(
+      <MemoryRouter initialEntries={['/mentorship']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
     await screen.findByText(/Approved & Verified/i);
   });
 });

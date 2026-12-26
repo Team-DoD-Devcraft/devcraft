@@ -174,6 +174,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   const [rankStatus, setRankStatus] = useState<ArenaContextValue['rankStatus']>('loading');
   const [nextPublication, setNextPublication] = useState<string | null>(null);
   const progressRequest = useRef(0);
+  const rewardRequestRef = useRef(0);
   const catalogRequestRef = useRef(0);
   const catalogLoadingMoreRef = useRef(false);
   const catalogFiltersRef = useRef<ChallengeFilters>({});
@@ -394,10 +395,28 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     [api, authSubject],
   );
 
+  const reconcileRewardStates = useCallback(async () => {
+    const requestToken = authTokenRef.current;
+    if (!requestToken || typeof api.getMyRewardStates !== 'function') return;
+    const rewardReqId = ++rewardRequestRef.current;
+    try {
+      const res = await api.getMyRewardStates();
+      if (rewardReqId !== rewardRequestRef.current || getArenaAccessToken() !== requestToken) return;
+      const map: Record<string, ChallengeRewardStateDTO> = {};
+      for (const item of res.items) {
+        map[item.challengeSlug] = item;
+      }
+      setRewardStates(map);
+    } catch {
+      // Optional reward-state lookup failures must not clear shared authentication or overwrite existing state.
+    }
+  }, [api]);
+
   const refreshProgress = useCallback(async () => {
     const requestToken = authTokenRef.current;
     if (!requestToken) return;
     const request = ++progressRequest.current;
+    const rewardReqId = ++rewardRequestRef.current;
     const [progress, history, catalog, board, rewards] = await Promise.allSettled([
       api.getMyProgress(),
       api.getMyXpHistory(25),
@@ -424,7 +443,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
       setRankStatus('error');
       setNextPublication(null);
     }
-    if (rewards.status === 'fulfilled') {
+    if (rewards.status === 'fulfilled' && rewardReqId === rewardRequestRef.current) {
       const map: Record<string, ChallengeRewardStateDTO> = {};
       for (const item of rewards.value.items) {
         map[item.challengeSlug] = item;
@@ -499,19 +518,32 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
         syncServerClock(envelope.serverTime);
         const nextStatus = envelope.status as SessionDTO['status'] | undefined;
         const nextLives = typeof envelope.livesRemaining === 'number' ? envelope.livesRemaining : undefined;
+        const currentAttempt = attemptRef.current;
+        const shouldReconcileReward = Boolean(
+          currentAttempt &&
+            currentAttempt.sessionId === envelope.sessionId &&
+            envelope.version > currentAttempt.stateVersion &&
+            ((nextLives !== undefined && nextLives < currentAttempt.livesLeft) ||
+              nextStatus === 'no_lives'),
+        );
         setAttempt(prev => {
           if (!prev || prev.sessionId !== envelope.sessionId) return prev;
-          if (envelope.version < prev.stateVersion) return prev;
+          if (envelope.version <= prev.stateVersion) return prev;
           const mappedStatus = nextStatus
             ? mapBackendSessionStatus(nextStatus, prev.status === 'incorrect')
             : prev.status;
-          return {
+          const updated = {
             ...prev,
             livesLeft: nextLives ?? prev.livesLeft,
             status: mappedStatus,
             stateVersion: envelope.version,
           };
+          attemptRef.current = updated;
+          return updated;
         });
+        if (shouldReconcileReward) {
+          void reconcileRewardStates();
+        }
       },
       onAttemptEvaluated: envelope => {
         syncServerClock(envelope.serverTime);
@@ -591,7 +623,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     return () => {
       conn.disconnect();
     };
-  }, [api, authToken, authSubject, activeSessionId, sessionIsLive, syncServerClock, applySessionPayload, refreshProgress]);
+  }, [api, authToken, authSubject, activeSessionId, sessionIsLive, syncServerClock, applySessionPayload, refreshProgress, reconcileRewardStates]);
 
   // Server-authoritative deadline expiry sync (verifies with backend instead of inventing local outcomes).
   const activeDeadline =
@@ -741,6 +773,8 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
           newlyGrantedBadges: award?.newlyGrantedBadges,
         });
         await refreshProgress();
+      } else if (isFailedSubmission) {
+        await reconcileRewardStates();
       }
     } catch (err) {
       setActionError(toFriendlyError(err));
@@ -753,7 +787,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     } finally {
       setSubmitting(false);
     }
-  }, [api, submitting, syncServerClock, refreshProgress, applySessionPayload]);
+  }, [api, submitting, syncServerClock, refreshProgress, reconcileRewardStates, applySessionPayload]);
 
   const surrenderAttempt = useCallback(async () => {
     const current = attemptRef.current;
@@ -818,18 +852,18 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   );
 
   const accountProfile = authSubject && user.subject === authSubject ? user : null;
-  const resolvedUsername =
-    accountProfile?.username?.trim() || 'Learner';
-  const usernameParts = resolvedUsername.split(/[-_\s]+/).filter(Boolean);
+  const resolvedUsername = accountProfile?.username?.trim() || '';
+  const displayFallback = resolvedUsername || accountProfile?.fullName?.trim() || 'Learner';
+  const usernameParts = displayFallback.split(/[-_\s]+/).filter(Boolean);
   const usernameInitials =
     usernameParts.length >= 2
       ? `${usernameParts[0]![0]}${usernameParts[1]![0]}`.toUpperCase()
-      : resolvedUsername.slice(0, 2).toUpperCase();
+      : displayFallback.slice(0, 2).toUpperCase();
   const profile: Profile = {
-    firstName: accountProfile?.firstName ?? 'Learner',
-    fullName: accountProfile?.fullName ?? 'Arena Learner',
+    firstName: accountProfile?.firstName || 'Learner',
+    fullName: accountProfile?.fullName || 'Arena Learner',
     username: resolvedUsername,
-    initials: usernameInitials || accountProfile?.initials || 'AL',
+    initials: accountProfile?.initials || usernameInitials || 'AL',
     subject: authSubject,
     totalXp: progressState.totalXp,
     arenaXp: progressState.arenaXp,

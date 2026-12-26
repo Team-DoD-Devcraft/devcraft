@@ -4,12 +4,14 @@ import { ArrowRightIcon, CheckCircle2Icon, MailIcon } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
 import {
   resendStudentVerification,
+  safeRedirect,
   verifyStudentEmail,
 } from "../../../utils/centralSession";
 
 interface VerifyEmailState {
   email?: string;
   delivery?: string;
+  redirect?: string;
 }
 
 export function VerifyEmail() {
@@ -18,6 +20,11 @@ export function VerifyEmail() {
   const [searchParams] = useSearchParams();
   const state = (location.state as VerifyEmailState | null) ?? null;
   const initialEmail = state?.email ?? searchParams.get("email")?.trim() ?? "";
+  const rawRedirect = searchParams.get("redirect") ?? state?.redirect ?? null;
+  const destination = rawRedirect ? safeRedirect(rawRedirect) : null;
+  const loginPath = destination
+    ? `/login?redirect=${encodeURIComponent(destination)}`
+    : "/login";
 
   const [email, setEmail] = useState(initialEmail);
   const [code, setCode] = useState("");
@@ -65,7 +72,7 @@ export function VerifyEmail() {
     setNotice("");
     try {
       await verifyStudentEmail(trimmedEmail, code);
-      navigate("/login", {
+      navigate(loginPath, {
         replace: true,
         state: {
           verifiedMessage: "Email verified. You can now log in.",
@@ -199,7 +206,7 @@ export function VerifyEmail() {
 
       <p className="mt-6 text-center text-xs text-muted">
         Already verified?{" "}
-        <Link to="/login" className="font-semibold text-brand hover:underline">
+        <Link to={loginPath} className="font-semibold text-brand hover:underline">
           Log in
         </Link>
       </p>
