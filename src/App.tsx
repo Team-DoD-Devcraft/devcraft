@@ -29,6 +29,7 @@ import { GuidedErrorBoundary } from './modules/guided/components/GuidedErrorBoun
 
 // Module 01: Theory Dojo (eagerly loaded for instant navigation like Mentorship & Guided)
 import TheoryDojoRoutes from './modules/theory-dojo/TheoryDojoRoutes';
+import { CommunityRoutes } from './modules/blogs-community/CommunityRoutes';
 
 const ArenaRoutes = lazy(() => import('./modules/arena-simulator/ArenaRoutes'));
 
@@ -94,7 +95,7 @@ export function AppRoutes() {
 
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
             <Route path="/blogs/*" element={<ComingSoon />} />
-            <Route path="/community/*" element={<ComingSoon />} />
+            <Route path="/community/*" element={<CommunityRoutes />} />
             <Route path="/mentorship/*" element={<MentorshipRoutes />} />
 
             {/* Utility Pages */}
