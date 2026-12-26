@@ -22,11 +22,17 @@ import {
   verifyConceptCheckpoint,
 } from '../services/guidedApi';
 import { getStoredUser } from '../../../utils/auth';
+import { getUserSettings, subscribeUserSettings } from '../../../utils/userSettings';
 
 export function useWorkspaceState(projectId = 'mern-task-manager') {
   const userEmailKey = useMemo(() => getStoredUser().email.toLowerCase(), []);
   const storagePrefix = `devcraft_workspace_${userEmailKey}_`;
   const [remoteProject, setRemoteProject] = useState<GuidedProject | null>(null);
+  const [userSettings, setUserSettings] = useState(() => getUserSettings());
+
+  useEffect(() => {
+    return subscribeUserSettings(setUserSettings);
+  }, []);
 
   // 1. Find project (prefer backend steps once loaded, fallback to local catalog)
   const project: GuidedProject = useMemo(() => {
@@ -237,6 +243,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
 
   // 15-minute continuous coding fatigue timer
   useEffect(() => {
+    if (!userSettings.editor.antiBoredomBreaks) return;
     const interval = window.setInterval(async () => {
       if (showMemeModal || isLocked || Date.now() < snoozedUntil) return;
       const elapsedMinutes = Math.floor((Date.now() - sessionStartRef.current) / 60000);
@@ -260,6 +267,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
 
     return () => window.clearInterval(interval);
   }, [
+    userSettings.editor.antiBoredomBreaks,
     showMemeModal,
     isLocked,
     snoozedUntil,
@@ -272,6 +280,7 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
 
   // Save to user-scoped localStorage + debounced backend autosave
   useEffect(() => {
+    if (!userSettings.editor.autoSave) return;
     try {
       localStorage.setItem(`${storagePrefix}${project.id}_buffers`, JSON.stringify(fileBuffers));
       localStorage.setItem(`${storagePrefix}${project.id}_completed`, JSON.stringify(completedSteps));
@@ -286,7 +295,15 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     }, 1500);
 
     return () => window.clearTimeout(timer);
-  }, [storagePrefix, project.id, activeStepIndex, fileBuffers, completedSteps, conceptChecksCleared]);
+  }, [
+    userSettings.editor.autoSave,
+    storagePrefix,
+    project.id,
+    activeStepIndex,
+    fileBuffers,
+    completedSteps,
+    conceptChecksCleared,
+  ]);
 
   // Active file object & current code
   const activeFile = useMemo(() => {
@@ -349,7 +366,9 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
         setConsecutiveFails(0);
         setCompletedSteps((prev) => ({ ...prev, [currentStep.id]: true }));
         setShowCompletionModal(true);
-        toast.success(`All checks passed! +${result.xpAwarded ?? currentStep.xpReward} XP`);
+        if (userSettings.notifications.validationToasts) {
+          toast.success(`All checks passed! +${result.xpAwarded ?? currentStep.xpReward} XP`);
+        }
       } else {
         setValidationStatus('failed');
         const nextFails = consecutiveFails + 1;
@@ -359,13 +378,19 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
         const totalCount = (result.testResults || []).length;
         const passedCount = totalCount - failedCount;
         const firstMsg = result.diagnostics?.[0]?.message;
-        toast.error(
-          firstMsg
-            ? `Validation failed (${passedCount}/${totalCount} tests passed): ${firstMsg}`
-            : `Validation failed (${passedCount}/${totalCount} tests passed).`
-        );
+        if (userSettings.notifications.validationToasts) {
+          toast.error(
+            firstMsg
+              ? `Validation failed (${passedCount}/${totalCount} tests passed): ${firstMsg}`
+              : `Validation failed (${passedCount}/${totalCount} tests passed).`
+          );
+        }
 
-        if (nextFails >= 3 && Date.now() >= snoozedUntil) {
+        if (
+          userSettings.editor.antiBoredomBreaks &&
+          nextFails >= 3 &&
+          Date.now() >= snoozedUntil
+        ) {
           const elapsedMinutes = Math.floor((Date.now() - sessionStartRef.current) / 60000);
           const meme = await fetchContextualMeme({
             projectId: project.id,
@@ -395,6 +420,8 @@ export function useWorkspaceState(projectId = 'mern-task-manager') {
     currentCode,
     consecutiveFails,
     snoozedUntil,
+    userSettings.editor.antiBoredomBreaks,
+    userSettings.notifications.validationToasts,
   ]);
 
   const handleMemeReaction = useCallback(

@@ -3,6 +3,7 @@ import { monaco } from '../../utils/monacoSetup';
 import { motion } from 'framer-motion';
 import { EditorDiagnostic, StepFile } from '../../types/guided.types';
 import { FileCode, Play, RefreshCw, Sparkles, Lock, Plus } from 'lucide-react';
+import { getUserSettings, subscribeUserSettings } from '../../../../utils/userSettings';
 
 interface EditorPanelProps {
   files: StepFile[];
@@ -48,19 +49,20 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     const container = containerRef.current;
     if (!container) return;
 
+    const initialEditorSettings = getUserSettings().editor;
     const editor = monaco.editor.create(container, {
       value: code,
       language: activeFile.language || 'javascript',
       theme: 'vs-dark',
       readOnly: locked || activeFile.readOnly || false,
-      minimap: { enabled: false },
-      fontSize: 13,
+      minimap: { enabled: initialEditorSettings.minimap },
+      fontSize: initialEditorSettings.fontSize,
       fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-      lineNumbers: 'on',
+      lineNumbers: initialEditorSettings.lineNumbers ? 'on' : 'off',
       scrollBeyondLastLine: false,
       automaticLayout: true,
-      tabSize: 2,
-      wordWrap: 'on',
+      tabSize: initialEditorSettings.tabSize,
+      wordWrap: initialEditorSettings.wordWrap ? 'on' : 'off',
       padding: { top: 12, bottom: 12 },
     });
 
@@ -81,12 +83,23 @@ export const EditorPanel: React.FC<EditorPanelProps> = ({
     });
     resizeObserver.observe(container);
 
+    const unsubscribeSettings = subscribeUserSettings(({ editor: next }) => {
+      editor.updateOptions({
+        fontSize: next.fontSize,
+        tabSize: next.tabSize,
+        wordWrap: next.wordWrap ? 'on' : 'off',
+        lineNumbers: next.lineNumbers ? 'on' : 'off',
+        minimap: { enabled: next.minimap },
+      });
+    });
+
     // Ensure initial layout matches full container dimensions
     requestAnimationFrame(() => {
       editor.layout();
     });
 
     return () => {
+      unsubscribeSettings();
       resizeObserver.disconnect();
       disposable.dispose();
       editor.dispose();
