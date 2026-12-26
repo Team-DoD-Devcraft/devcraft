@@ -78,6 +78,8 @@ export type Reward = {
   description: string;
   originalPrice: number;
   discountPct: number;
+  maxUses?: number;
+  remainingUses?: number;
 };
 
 export type UsedReward = {
@@ -237,6 +239,7 @@ export function bookMentor(payload: {
   }
   if (payload.studentEmail) {
     params.set('studentEmail', payload.studentEmail);
+    params.set('userId', payload.studentEmail);
   }
   if (payload.applyDiscount) {
     params.set('applyDiscount', 'true');
@@ -326,14 +329,27 @@ export function sendAiQuery(
   }>(`/ai-query?${params.toString()}`, { dedupe: false });
 }
 
-export function getRewards() {
+export function getRewards(params?: {
+  userId?: string;
+  xp?: number;
+  rank?: number;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.userId) qs.set('userId', params.userId);
+  if (params?.xp !== undefined && Number.isFinite(params.xp)) {
+    qs.set('xp', String(params.xp));
+  }
+  if (params?.rank !== undefined && Number.isFinite(params.rank)) {
+    qs.set('rank', String(params.rank));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return request<{
     xp: number;
     rank: number;
     tierDiscountPct?: number;
     availableRewards: Reward[];
     usedRewards: UsedReward[];
-  }>('/rewards');
+  }>(`/rewards${suffix}`, { dedupe: false });
 }
 
 export function getMentorAvailability(mentorId: string, date: string) {

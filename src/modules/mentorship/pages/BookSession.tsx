@@ -20,6 +20,10 @@ export function BookSession() {
   const [mentor, setMentor] = useState<Mentor | null>(null);
   const [loading, setLoading] = useState(true);
   const [discountPct, setDiscountPct] = useState(0);
+  const [rewardUsesLeft, setRewardUsesLeft] = useState<{
+    remaining: number;
+    max: number;
+  } | null>(null);
 
   const [date, setDate] = useState('');
   const [calendarOpen, setCalendarOpen] = useState(false);
@@ -79,7 +83,11 @@ export function BookSession() {
     let active = true;
     setLoading(true);
 
-    Promise.all([getMentorById(mentorId), getRewards()])
+    const currentUser = getStoredUser();
+    Promise.all([
+      getMentorById(mentorId),
+      getRewards({ userId: currentUser.email || 'default-user' }),
+    ])
       .then(([mentorData, rewardData]) => {
         if (!active) return;
         const found = mentorData.mentor ?? null;
@@ -91,7 +99,19 @@ export function BookSession() {
           setSelectedServiceId(found.services[0].id);
         }
         const topReward = rewardData.availableRewards[0];
-        setDiscountPct(topReward ? topReward.discountPct : 0);
+        const remaining = topReward
+          ? (topReward.remainingUses ?? topReward.maxUses ?? 3)
+          : 0;
+        if (topReward && remaining > 0) {
+          setDiscountPct(topReward.discountPct);
+          setRewardUsesLeft({
+            remaining,
+            max: topReward.maxUses ?? 3,
+          });
+        } else {
+          setDiscountPct(0);
+          setRewardUsesLeft(null);
+        }
       })
       .catch((err: Error) => {
         if (active) setError(err.message);
@@ -566,6 +586,9 @@ function toDateStr(d: Date): string {
             <span>
               <span className="font-semibold text-ink">
                 Apply {discountPct}% Leaderboard Reward Discount
+                {rewardUsesLeft
+                  ? ` (${rewardUsesLeft.remaining} of ${rewardUsesLeft.max} sessions left)`
+                  : ''}
               </span>
               <span className="block text-xs text-muted">
                 Save LKR {Math.round((activeFee * discountPct) / 100).toLocaleString('en-LK')} on this session
