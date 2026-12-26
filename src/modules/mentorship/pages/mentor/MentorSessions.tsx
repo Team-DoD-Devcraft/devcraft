@@ -1,22 +1,92 @@
 import { useEffect, useState } from 'react';
 import {
-  CalendarIcon,
+  CheckCircle2Icon,
   ClockIcon,
-  PencilIcon,
-  PlusIcon,
+  ExternalLinkIcon,
+  LinkIcon,
+  MailIcon,
+  UserIcon,
   UsersIcon,
+  VideoIcon,
   XCircleIcon,
   XIcon,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  bookMentor,
   cancelSession,
+  completeSession,
   getSessions,
+  updateSessionMeetingLink,
   type Session,
   type SessionStatus,
 } from '../../services/mentorshipApi';
 import { useMentorProfile } from './useMentorProfile';
+
+const START_TIME_OPTIONS: string[] = Array.from({ length: 72 }, (_, idx) => {
+  const totalMinutes = 6 * 60 + idx * 15;
+  const hour24 = Math.floor(totalMinutes / 60);
+  const minute = totalMinutes % 60;
+  const period = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, '0')} ${period}`;
+});
+
+function parseTimeToMinutes(raw: string): number | null {
+  const trimmed = raw.trim();
+  const amPmMatch = trimmed.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (amPmMatch) {
+    let hour = Number(amPmMatch[1]);
+    const minute = Number(amPmMatch[2]);
+    const period = amPmMatch[3].toUpperCase();
+    if (period === 'PM' && hour !== 12) hour += 12;
+    if (period === 'AM' && hour === 12) hour = 0;
+    return hour * 60 + minute;
+  }
+  const h24Match = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  if (h24Match) {
+    return Number(h24Match[1]) * 60 + Number(h24Match[2]);
+  }
+  return null;
+}
+
+function formatMinutes12h(totalMinutes: number): string {
+  const normalized = ((totalMinutes % 1440) + 1440) % 1440;
+  const hour24 = Math.floor(normalized / 60);
+  const minute = normalized % 60;
+  const period = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 || 12;
+  return `${hour12}:${String(minute).padStart(2, '0')} ${period}`;
+}
+
+function getStartTimeOptionsForSession(sessionTime: string, durationMin: number): string[] {
+  const sepMatch = sessionTime.match(/[,·|]/);
+  const timePart =
+    sepMatch && sepMatch.index !== undefined
+      ? sessionTime.slice(sepMatch.index + 1).trim()
+      : sessionTime.trim();
+
+  const rangeParts = timePart.split('-').map((p) => p.trim());
+  if (rangeParts.length === 2) {
+    const startMin = parseTimeToMinutes(rangeParts[0]);
+    const endMin = parseTimeToMinutes(rangeParts[1]);
+    if (startMin !== null && endMin !== null && endMin > startMin) {
+      const safeDuration = durationMin > 0 ? durationMin : 30;
+      const latestStartMin = Math.max(startMin, endMin - safeDuration);
+      const options: string[] = [];
+      for (let m = startMin; m <= latestStartMin; m += 15) {
+        options.push(formatMinutes12h(m));
+      }
+      return options;
+    }
+  }
+
+  const singleMin = parseTimeToMinutes(timePart);
+  if (singleMin !== null) {
+    return [formatMinutes12h(singleMin)];
+  }
+
+  return START_TIME_OPTIONS;
+}
 
 function formatMonthDay(dateStr: string) {
   const parsed = new Date(dateStr);
@@ -30,21 +100,27 @@ function formatMonthDay(dateStr: string) {
   };
 }
 
+function getInitials(name?: string) {
+  if (!name) return 'ST';
+  return name
+    .split(/\s+/)
+    .map((p) => p[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase();
+}
+
 export function MentorSessions() {
   const { mentor, loading: loadingMentor } = useMentorProfile();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [filter, setFilter] = useState<SessionStatus>('Upcoming');
   const [loading, setLoading] = useState(true);
 
-  const [modalOpen, setModalOpen] = useState(false);
-  const [title, setTitle] = useState('');
-  const [duration, setDuration] = useState('60');
-  const [description, setDescription] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-  const [time, setTime] = useState('18:00');
-  const [price, setPrice] = useState('2500');
-  const [maxStudents, setMaxStudents] = useState('10');
-  const [submitting, setSubmitting] = useState(false);
+  const [studentSession, setStudentSession] = useState<Session | null>(null);
+  const [linkSession, setLinkSession] = useState<Session | null>(null);
+  const [meetingLinkInput, setMeetingLinkInput] = useState('');
+  const [exactStartTimeInput, setExactStartTimeInput] = useState('');
+  const [savingLink, setSavingLink] = useState(false);
 
   async function loadSessions() {
     setLoading(true);
@@ -72,26 +148,47 @@ export function MentorSessions() {
 
   const visible = mentorSessions.filter((s) => s.status === filter);
 
-  async function handleCreateSession(e: React.FormEvent) {
+  async function handleSaveMeetingLink(e: React.FormEvent) {
     e.preventDefault();
-    if (!mentor) return;
-    setSubmitting(true);
+    if (!linkSession || !meetingLinkInput.trim() || !exactStartTimeInput.trim()) return;
+    setSavingLink(true);
     try {
-      await bookMentor({
-        mentorId: mentor.id,
-        date,
-        time,
-        topic: title.trim(),
-      });
-      toast.success('Session created.');
-      setModalOpen(false);
-      setTitle('');
-      setDescription('');
-      await loadSessions();
+      const res = await updateSessionMeetingLink(
+        linkSession.id,
+        meetingLinkInput.trim(),
+        exactStartTimeInput.trim(),
+      );
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === linkSession.id
+            ? {
+                ...s,
+                meetingLink: res.session.meetingLink,
+                exactStartTime: res.session.exactStartTime,
+              }
+            : s,
+        ),
+      );
+      toast.success('Meeting link and start time saved.');
+      setLinkSession(null);
+      setMeetingLinkInput('');
+      setExactStartTimeInput('');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create session.');
+      toast.error(err instanceof Error ? err.message : 'Failed to save meeting link.');
     } finally {
-      setSubmitting(false);
+      setSavingLink(false);
+    }
+  }
+
+  async function handleComplete(sessionId: string) {
+    try {
+      await completeSession(sessionId);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, status: 'Completed' } : s)),
+      );
+      toast.success('Session marked as completed.');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to complete session.');
     }
   }
 
@@ -117,22 +214,11 @@ export function MentorSessions() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold text-ink">My Sessions</h1>
-          <p className="mt-1 text-sm text-muted">
-            View, edit, or cancel your mentoring sessions.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white hover:bg-primary-hover"
-        >
-          <PlusIcon className="h-4 w-4" aria-hidden="true" />
-          Create Session
-        </button>
+      <div>
+        <h1 className="text-3xl font-bold text-ink">My Sessions</h1>
+        <p className="mt-1 text-sm text-muted">
+          View student bookings, inspect student profiles, add online meeting links, or cancel sessions.
+        </p>
       </div>
 
       {/* Filter pills */}
@@ -191,7 +277,37 @@ export function MentorSessions() {
                         <UsersIcon className="h-3.5 w-3.5" aria-hidden="true" />
                         LKR {session.fee.toLocaleString()}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setStudentSession(session)}
+                        className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700 hover:bg-slate-200"
+                      >
+                        <UserIcon className="h-3 w-3" aria-hidden="true" />
+                        {session.studentName || 'DevCraft Student'}
+                      </button>
                     </div>
+                    {(session.meetingLink || session.exactStartTime) && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        {session.exactStartTime && (
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">
+                            <ClockIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                            Starts at {session.exactStartTime}
+                          </span>
+                        )}
+                        {session.meetingLink && (
+                          <a
+                            href={session.meetingLink}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <VideoIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                            Join Online Session
+                            <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -208,20 +324,36 @@ export function MentorSessions() {
                     {session.status === 'Upcoming' ? 'Confirmed' : session.status}
                   </span>
 
+                  <button
+                    type="button"
+                    onClick={() => setStudentSession(session)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-canvas"
+                  >
+                    <UserIcon className="h-3 w-3" aria-hidden="true" />
+                    Student Profile
+                  </button>
+
                   {session.status === 'Upcoming' && (
                     <>
                       <button
                         type="button"
                         onClick={() => {
-                          setTitle(session.topic);
-                          setDate(session.date);
-                          setTime(session.time);
-                          setModalOpen(true);
+                          setLinkSession(session);
+                          setMeetingLinkInput(session.meetingLink || '');
+                          setExactStartTimeInput(session.exactStartTime || '');
                         }}
-                        className="inline-flex items-center gap-1 rounded-xl border border-line bg-white px-3 py-1.5 text-xs font-semibold text-ink hover:bg-canvas"
+                        className="inline-flex items-center gap-1 rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                       >
-                        <PencilIcon className="h-3 w-3" aria-hidden="true" />
-                        Edit
+                        <LinkIcon className="h-3 w-3" aria-hidden="true" />
+                        {session.meetingLink ? 'Edit Link' : 'Add Zoom / Meet Link'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleComplete(session.id)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <CheckCircle2Icon className="h-3 w-3" aria-hidden="true" />
+                        Complete
                       </button>
                       <button
                         type="button"
@@ -240,153 +372,178 @@ export function MentorSessions() {
         </div>
       )}
 
-      {/* Create Session Modal (Screen 3) */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-          <div className="w-full max-w-xl rounded-2xl border border-line bg-white p-6 shadow-xl">
+      {/* Student Profile Modal */}
+      {studentSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-line pb-3">
-              <h2 className="text-xl font-bold text-ink">Create Session</h2>
+              <h2 className="text-lg font-bold text-ink">Student Profile</h2>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
-                aria-label="Close modal"
+                onClick={() => setStudentSession(null)}
                 className="rounded-lg p-1 text-muted hover:bg-canvas hover:text-ink"
               >
-                <XIcon className="h-5 w-5" aria-hidden="true" />
+                <XIcon className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateSession} className="mt-4 space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label htmlFor="session-title" className="block text-xs font-semibold text-ink">
-                    Session Title <span className="text-red-500">*</span>
-                  </label>
-                  <input
-                    id="session-title"
-                    type="text"
-                    required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="React: State & useEffect Deep Dive"
-                    className="mt-1.5 w-full rounded-xl border border-line px-3 py-2.5 text-sm text-ink focus:border-primary focus:outline-none"
-                  />
+            <div className="mt-4 space-y-4">
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-sm font-bold text-primary">
+                  {getInitials(studentSession.studentName || 'DevCraft Student')}
                 </div>
-
                 <div>
-                  <label htmlFor="session-duration" className="block text-xs font-semibold text-ink">
-                    Duration <span className="text-red-500">*</span>
-                  </label>
-                  <select
-                    id="session-duration"
-                    value={duration}
-                    onChange={(e) => setDuration(e.target.value)}
-                    className="mt-1.5 w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-ink focus:border-primary focus:outline-none"
-                  >
-                    <option value="30">30 min</option>
-                    <option value="45">45 min</option>
-                    <option value="60">1 hour</option>
-                    <option value="90">1.5 hours</option>
-                  </select>
+                  <p className="text-base font-bold text-ink">
+                    {studentSession.studentName || 'DevCraft Student'}
+                  </p>
+                  <p className="inline-flex items-center gap-1 text-xs text-muted">
+                    <MailIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                    {studentSession.studentEmail || 'student@devcraft.io'}
+                  </p>
                 </div>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2 rounded-xl border border-line bg-canvas p-4 text-xs">
                 <div>
-                  <label htmlFor="session-desc" className="block text-xs font-semibold text-ink">
-                    Description
-                  </label>
-                  <textarea
-                    id="session-desc"
-                    rows={3}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="A focused session to understand state management..."
-                    className="mt-1.5 w-full rounded-xl border border-line px-3 py-2 text-sm text-ink focus:border-primary focus:outline-none"
-                  />
+                  <span className="font-semibold text-muted">Booked Topic / Request:</span>
+                  <p className="mt-0.5 text-sm font-medium text-ink">{studentSession.topic}</p>
                 </div>
-
-                <div className="space-y-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="session-date" className="block text-xs font-semibold text-ink">
-                        Date <span className="text-red-500">*</span>
-                      </label>
-                      <div className="relative mt-1.5">
-                        <CalendarIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
-                        <input
-                          id="session-date"
-                          type="date"
-                          required
-                          value={date}
-                          onChange={(e) => setDate(e.target.value)}
-                          className="w-full rounded-xl border border-line py-2 pl-8 pr-2 text-xs text-ink focus:border-primary focus:outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label htmlFor="session-time" className="block text-xs font-semibold text-ink">
-                        Time <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        id="session-time"
-                        type="time"
-                        required
-                        value={time}
-                        onChange={(e) => setTime(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-line px-2.5 py-2 text-xs text-ink focus:border-primary focus:outline-none"
-                      />
-                    </div>
+                <div className="grid grid-cols-2 gap-2 pt-2">
+                  <div>
+                    <span className="font-semibold text-muted">Date:</span>
+                    <p className="text-ink">{studentSession.date}</p>
                   </div>
-
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="session-price" className="block text-xs font-semibold text-ink">
-                        Price (LKR) <span className="text-red-500">*</span>
-                      </label>
-                      <input
-                        id="session-price"
-                        type="number"
-                        min={0}
-                        required
-                        value={price}
-                        onChange={(e) => setPrice(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-line px-3 py-2 text-xs text-ink focus:border-primary focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor="session-max" className="block text-xs font-semibold text-ink">
-                        Max Students
-                      </label>
-                      <input
-                        id="session-max"
-                        type="number"
-                        min={1}
-                        value={maxStudents}
-                        onChange={(e) => setMaxStudents(e.target.value)}
-                        className="mt-1.5 w-full rounded-xl border border-line px-3 py-2 text-xs text-ink focus:border-primary focus:outline-none"
-                      />
-                    </div>
+                  <div>
+                    <span className="font-semibold text-muted">Time:</span>
+                    <p className="text-ink">
+                      {studentSession.time} ({studentSession.duration} min)
+                    </p>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-muted">Session Fee:</span>
+                    <p className="font-semibold text-ink">
+                      LKR {studentSession.fee.toLocaleString()}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="font-semibold text-muted">Status:</span>
+                    <p className="font-semibold text-ink">{studentSession.status}</p>
                   </div>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2.5 border-t border-line pt-4">
+              <div className="flex justify-end">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={() => setStudentSession(null)}
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Meeting Link Modal */}
+      {linkSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-line bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-line pb-3">
+              <h2 className="text-lg font-bold text-ink">
+                {linkSession.meetingLink ? 'Edit Meeting Link' : 'Add Zoom / Meet Link'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setLinkSession(null)}
+                className="rounded-lg p-1 text-muted hover:bg-canvas hover:text-ink"
+              >
+                <XIcon className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveMeetingLink} className="mt-4 space-y-4">
+              <div>
+                <p className="text-xs text-muted">
+                  Session: <span className="font-semibold text-ink">{linkSession.topic}</span>
+                </p>
+                <p className="mt-1 text-xs text-muted">
+                  Student:{' '}
+                  <span className="font-semibold text-ink">
+                    {linkSession.studentName || 'DevCraft Student'}
+                    {linkSession.studentEmail ? ` (${linkSession.studentEmail})` : ''}
+                  </span>
+                </p>
+                <p className="mt-1 text-xs text-muted">
+                  Booked slot:{' '}
+                  <span className="font-semibold text-ink">
+                    {linkSession.date} · {linkSession.time} ({linkSession.duration} min)
+                  </span>
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-ink">
+                  Exact Session Start Time *
+                </label>
+                <select
+                  required
+                  value={exactStartTimeInput}
+                  onChange={(e) => setExactStartTimeInput(e.target.value)}
+                  className="mt-1.5 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink focus:border-primary focus:outline-none"
+                >
+                  <option value="">Select exact start time</option>
+                  {getStartTimeOptionsForSession(
+                    linkSession.time,
+                    linkSession.duration,
+                  ).map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-muted">
+                  Specify when the {linkSession.duration}-minute session starts within the booked slot.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-ink">
+                  Meeting URL (Zoom / Google Meet / Teams) *
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={meetingLinkInput}
+                  onChange={(e) => setMeetingLinkInput(e.target.value)}
+                  placeholder="https://zoom.us/j/... or https://meet.google.com/..."
+                  className="mt-1.5 w-full rounded-xl border border-line px-3 py-2 text-sm text-ink focus:border-primary focus:outline-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setLinkSession(null)}
                   className="rounded-xl border border-line bg-white px-4 py-2 text-xs font-semibold text-ink hover:bg-canvas"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={savingLink}
                   className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-60"
                 >
-                  {submitting ? 'Creating...' : 'Create Session'}
+                  {savingLink ? 'Saving...' : 'Save Meeting Link'}
                 </button>
               </div>
             </form>

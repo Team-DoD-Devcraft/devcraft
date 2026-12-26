@@ -14,11 +14,17 @@ import { MentorSessions } from './pages/mentor/MentorSessions';
 import { MentorAvailability } from './pages/mentor/MentorAvailability';
 import { MentorPricing } from './pages/mentor/MentorPricing';
 
+function readIsMentor(): boolean {
+  const user = getStoredUser();
+  if (user?.role) return user.role === 'mentor';
+  return localStorage.getItem('devcraft_preview_role') === 'mentor';
+}
+
 export function MentorshipRoutes() {
-  const [isMentor, setIsMentor] = useState(() => getStoredUser()?.role === 'mentor');
+  const [isMentor, setIsMentor] = useState(readIsMentor);
 
   useEffect(() => {
-    const syncRole = () => setIsMentor(getStoredUser()?.role === 'mentor');
+    const syncRole = () => setIsMentor(readIsMentor());
     window.addEventListener('devcraft_user_changed', syncRole);
     window.addEventListener('storage', syncRole);
     return () => {

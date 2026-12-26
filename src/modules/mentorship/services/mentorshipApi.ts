@@ -5,6 +5,15 @@ const API_BASE =
     ? 'https://mentorship-backend-production-b1af54b9.up.railway.app/api'
     : 'http://localhost:5000/api');
 
+export type MentorServiceItem = {
+  id: string;
+  name: string;
+  description: string;
+  durationMin: number;
+  priceLkr: number;
+  isPrimary?: boolean;
+};
+
 export type Mentor = {
   id: string;
   name: string;
@@ -15,6 +24,7 @@ export type Mentor = {
   durationMin: number;
   description: string;
   availabilitySlots?: string[];
+  services?: MentorServiceItem[];
 };
 
 export type SessionStatus = 'Upcoming' | 'Completed' | 'Cancelled';
@@ -24,6 +34,8 @@ export type Session = {
   mentorId: string;
   mentorName?: string;
   mentorRole?: string;
+  studentName?: string;
+  studentEmail?: string;
   topic: string;
   date: string;
   time: string;
@@ -32,6 +44,7 @@ export type Session = {
   fee: number;
   discountApplied: number;
   meetingLink?: string;
+  exactStartTime?: string;
 };
 
 export type WalletSummary = {
@@ -205,6 +218,9 @@ export function bookMentor(payload: {
   date: string;
   time: string;
   topic: string;
+  serviceId?: string;
+  studentName?: string;
+  studentEmail?: string;
   applyDiscount?: boolean;
 }) {
   const params = new URLSearchParams({
@@ -213,6 +229,15 @@ export function bookMentor(payload: {
     time: payload.time,
     topic: payload.topic,
   });
+  if (payload.serviceId) {
+    params.set('serviceId', payload.serviceId);
+  }
+  if (payload.studentName) {
+    params.set('studentName', payload.studentName);
+  }
+  if (payload.studentEmail) {
+    params.set('studentEmail', payload.studentEmail);
+  }
   if (payload.applyDiscount) {
     params.set('applyDiscount', 'true');
   }
@@ -353,6 +378,7 @@ export function updateMentorProfile(
     role?: string;
     description?: string;
     skills?: string[];
+    services?: MentorServiceItem[];
   },
 ) {
   const params = new URLSearchParams();
@@ -367,6 +393,9 @@ export function updateMentorProfile(
   if (payload.skills !== undefined) {
     params.set('skills', payload.skills.join(','));
   }
+  if (payload.services !== undefined) {
+    params.set('services', JSON.stringify(payload.services));
+  }
   return request<{ message: string; mentor: Mentor }>(
     `/mentors/${encodeURIComponent(mentorId)}/update?${params.toString()}`,
     { dedupe: false },
@@ -376,8 +405,12 @@ export function updateMentorProfile(
 export function updateSessionMeetingLink(
   sessionId: string,
   meetingLink: string,
+  exactStartTime?: string,
 ) {
   const params = new URLSearchParams({ meetingLink });
+  if (exactStartTime) {
+    params.set('exactStartTime', exactStartTime);
+  }
   return request<{ message: string; session: Session }>(
     `/sessions/${encodeURIComponent(sessionId)}/meeting-link?${params.toString()}`,
     { dedupe: false },
