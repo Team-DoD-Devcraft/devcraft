@@ -774,7 +774,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
         });
         await refreshProgress();
       } else if (isFailedSubmission) {
-        await reconcileRewardStates();
+        void reconcileRewardStates();
       }
     } catch (err) {
       setActionError(toFriendlyError(err));

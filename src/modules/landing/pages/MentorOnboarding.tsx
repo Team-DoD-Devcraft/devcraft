@@ -188,10 +188,36 @@ function extractInvitationToken(search: string, hash: string): string {
   return new URLSearchParams(cleanHash).get('token')?.trim() ?? '';
 }
 
+const INVITATION_CONTINUATION_TTL_MS = 10 * 60 * 1000;
+let pendingInvitationContinuation: { token: string; expiresAtMs: number } | null = null;
+
+function setPendingInvitationToken(token: string) {
+  if (!token) return;
+  pendingInvitationContinuation = {
+    token,
+    expiresAtMs: Date.now() + INVITATION_CONTINUATION_TTL_MS,
+  };
+}
+
+function getPendingInvitationToken(): string {
+  if (!pendingInvitationContinuation) return '';
+  if (pendingInvitationContinuation.expiresAtMs <= Date.now()) {
+    pendingInvitationContinuation = null;
+    return '';
+  }
+  return pendingInvitationContinuation.token;
+}
+
+function clearPendingInvitationToken() {
+  pendingInvitationContinuation = null;
+}
+
 export function MentorInvitationRegister() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [token] = useState(() => extractInvitationToken(location.search, location.hash));
+  const [token] = useState(
+    () => extractInvitationToken(location.search, location.hash) || getPendingInvitationToken(),
+  );
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
   const isSignedIn = authenticated() && Boolean(user.subject);
 
@@ -251,18 +277,23 @@ export function MentorInvitationRegister() {
   useEffect(() => {
     if (!token) {
       setValidating(false);
-      setValidationError('This mentor invitation link is invalid, expired, or has already been used.');
+      setValidationError(
+        'This mentor invitation link is invalid, expired, or has already been used. If you just signed in, reopen the original invitation link from your email.',
+      );
       return;
     }
+    let cancelled = false;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => {
       controller.abort();
     }, ADMIN_DECISION_TIMEOUT_MS);
     setValidating(true);
     setValidationError('');
-    void fetch(`/api/auth/mentor/invitations/validate?token=${encodeURIComponent(token)}`, {
+    void fetch('/api/auth/mentor/invitations/validate', {
+      method: 'POST',
       signal: controller.signal,
-      headers: { 'X-DevCraft-Request': '1' },
+      headers: { 'Content-Type': 'application/json', 'X-DevCraft-Request': '1' },
+      body: JSON.stringify({ token }),
     })
       .catch((err: unknown) => {
         if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
@@ -272,6 +303,7 @@ export function MentorInvitationRegister() {
       })
       .then(async (res) => {
         const data = await readJsonSafely(res, controller.signal);
+        if (cancelled) return;
         if (!res.ok || data.valid !== true) {
           throw new Error(
             typeof data.error === 'string'
@@ -279,7 +311,7 @@ export function MentorInvitationRegister() {
               : 'This mentor invitation link is invalid, expired, or has already been used.',
           );
         }
-        if (mountedRef.current && !controller.signal.aborted) {
+        if (mountedRef.current && !controller.signal.aborted && !cancelled) {
           setInvitation({
             applicationRef: String(data.applicationRef ?? ''),
             applicantName: String(data.applicantName ?? ''),
@@ -289,15 +321,16 @@ export function MentorInvitationRegister() {
         }
       })
       .catch((e) => {
-        if (mountedRef.current) {
+        if (!cancelled && mountedRef.current) {
           setValidationError(messageOf(e));
         }
       })
       .finally(() => {
         window.clearTimeout(timeoutId);
-        if (mountedRef.current) setValidating(false);
+        if (!cancelled && mountedRef.current) setValidating(false);
       });
     return () => {
+      cancelled = true;
       window.clearTimeout(timeoutId);
       controller.abort();
     };
@@ -436,7 +469,7 @@ export function MentorInvitationRegister() {
     }
   }
 
-  const loginRedirectUrl = `/login?redirect=${encodeURIComponent(`/mentor/register#token=${encodeURIComponent(token)}`)}`;
+  const loginRedirectUrl = `/login?redirect=${encodeURIComponent('/mentor/register')}`;
 
   return (
     <AuthLayout
@@ -593,6 +626,7 @@ export function MentorInvitationRegister() {
                 {accountExistsLinkRequired && (
                   <Link
                     to={loginRedirectUrl}
+                    onClick={() => setPendingInvitationToken(token)}
                     className="block rounded-xl border border-brand px-4 py-2.5 text-center text-sm font-semibold text-brand hover:bg-brand/5"
                   >
                     Sign in to existing Student account to link Mentor role
@@ -605,7 +639,11 @@ export function MentorInvitationRegister() {
 
               <div className="border-t border-line pt-4 text-center text-xs text-muted">
                 Already have a DevCraft Student account?{' '}
-                <Link to={loginRedirectUrl} className="font-semibold text-brand hover:underline">
+                <Link
+                  to={loginRedirectUrl}
+                  onClick={() => setPendingInvitationToken(token)}
+                  className="font-semibold text-brand hover:underline"
+                >
                   Sign in to link your account
                 </Link>
               </div>
@@ -693,6 +731,7 @@ type ManagedAccount = {
   fullName: string;
   username: string | null;
   roles: UserRole[];
+  roleVersion?: number;
   suspended: boolean;
   suspendedReason: string | null;
   emailVerified: boolean;
@@ -1185,16 +1224,23 @@ export function MentorAdmin() {
   }
 
   async function toggleAccountRole(acc: ManagedAccount, role: UserRole) {
-    const nextRoles = acc.roles.includes(role) ? acc.roles.filter(r => r !== role) : [...acc.roles, role];
+    const action = acc.roles.includes(role) ? 'revoke' : 'grant';
     setAccountBusyId(acc.subject);
     setAccountError('');
     setAccountNotice('');
     try {
-      await api(`admin/accounts/${encodeURIComponent(acc.subject)}/roles`, { roles: nextRoles });
+      await api(`admin/accounts/${encodeURIComponent(acc.subject)}/roles`, {
+        role,
+        action,
+        ...(acc.roleVersion !== undefined ? { expectedRoleVersion: acc.roleVersion } : {}),
+      });
       setAccountNotice(`Updated roles for ${acc.email}.`);
       setVersion(v => v + 1);
     } catch (e) {
       setAccountError(messageOf(e));
+      if (e instanceof ApiError && e.status === 409) {
+        setVersion(v => v + 1);
+      }
     } finally {
       setAccountBusyId(null);
     }

@@ -2785,7 +2785,10 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockImplementation((url: string, init?: RequestInit) => {
-        if (url === `/api/auth/mentor/invitations/validate?token=${inviteToken}`) {
+        if (url === '/api/auth/mentor/invitations/validate') {
+          const body = JSON.parse(String(init?.body || '{}'));
+          expect(init?.method).toBe('POST');
+          expect(body.token).toBe(inviteToken);
           return Promise.resolve(
             Response.json({
               valid: true,
@@ -3365,5 +3368,131 @@ describe('Central Auth mentor onboarding & security regressions', () => {
       </MemoryRouter>,
     );
     await screen.findByText(/Approved & Verified/i);
+  });
+
+  it('keeps invitation tokens out of HTTP URLs, uses in-memory login continuation, ignores stale validation callbacks, and gates unverified Mentor Hub/profile setup', async () => {
+    const tokenHex = 'd'.repeat(64);
+    let resolveStale!: (value: Response) => void;
+    const stalePromise = new Promise<Response>((resolve) => {
+      resolveStale = resolve;
+    });
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      expect(url).not.toContain('token=');
+      if (url === '/api/auth/mentor/invitations/validate') {
+        return stalePromise;
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    // 1. Stale validation callback after unmount does not error or update state
+    const unmountedView = render(
+      <MemoryRouter initialEntries={[`/mentor/register#token=${tokenHex}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    unmountedView.unmount();
+    resolveStale(
+      Response.json({
+        valid: true,
+        applicationRef: 'APP-STALE',
+        applicantName: 'Stale Mentor',
+        maskedEmail: 'st***@example.com',
+        expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      }),
+    );
+
+    // 2. Sign-in link from /mentor/register does not put token in /login?redirect= or storage
+    const validFetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      expect(url).not.toContain('token=');
+      if (url === '/api/auth/mentor/invitations/validate') {
+        const body = JSON.parse(String(init?.body || '{}'));
+        expect(init?.method).toBe('POST');
+        expect(body.token).toBe(tokenHex);
+        return Promise.resolve(
+          Response.json({
+            valid: true,
+            applicationRef: 'APP-SAFE',
+            applicantName: 'Safe Mentor',
+            maskedEmail: 'sa***@example.com',
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', validFetch);
+
+    const inviteView = render(
+      <MemoryRouter initialEntries={[`/mentor/register#token=${tokenHex}`]}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    const signInLink = await screen.findByRole('link', { name: /Sign in to link your account/i });
+    expect(signInLink.getAttribute('href')).toBe('/login?redirect=%2Fmentor%2Fregister');
+    expect(window.sessionStorage.getItem('devcraft_invitation_token')).toBeNull();
+    expect(window.localStorage.getItem('devcraft_invitation_token')).toBeNull();
+    inviteView.unmount();
+
+    // 3. Mentor-only /mentorship and /mentor/profile/setup show pending-integration state without legacy API calls
+    const mentorOnlyToken = createJwt('mentor-safe', 3600, {
+      email: 'mentor.safe@example.com',
+      fullName: 'Mentor Safe',
+      roles: ['mentor'],
+      role: 'mentor',
+    });
+    setAccessToken(mentorOnlyToken);
+    saveStoredUser({
+      subject: 'mentor-safe',
+      fullName: 'Mentor Safe',
+      firstName: 'Mentor',
+      email: 'mentor.safe@example.com',
+      username: 'mentor-safe',
+      role: 'mentor',
+      roles: ['mentor'],
+    });
+
+    const mentorshipFetch = vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/auth/refresh') {
+        return Promise.resolve(
+          Response.json({
+            accessToken: mentorOnlyToken,
+            user: {
+              subject: 'mentor-safe',
+              fullName: 'Mentor Safe',
+              email: 'mentor.safe@example.com',
+              role: 'mentor',
+              roles: ['mentor'],
+            },
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected legacy mentorship call: ${url}`));
+    });
+    vi.stubGlobal('fetch', mentorshipFetch);
+    await restore();
+    mentorshipFetch.mockClear();
+
+    const setupView = render(
+      <MemoryRouter initialEntries={['/mentor/profile/setup']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByText(/Mentor profile setup temporarily unavailable/i);
+    expect(mentorshipFetch).not.toHaveBeenCalled();
+    setupView.unmount();
+
+    render(
+      <MemoryRouter initialEntries={['/mentorship']}>
+        <AppRoutes />
+      </MemoryRouter>,
+    );
+    await screen.findByText(/Direct handoff to Mentor Hub is temporarily unavailable/i);
+    expect(
+      mentorshipFetch.mock.calls.some(([u]) => {
+        const s = String(u);
+        return s.includes(':5002') || s.includes(':5000') || s.includes('/mentors');
+      }),
+    ).toBe(false);
   });
 });

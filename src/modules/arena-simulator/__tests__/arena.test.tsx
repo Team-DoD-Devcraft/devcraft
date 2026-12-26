@@ -1030,7 +1030,8 @@ it('displays ChallengeReady exhausted and claimed reward notices and Practice Mo
     <MemoryRouter initialEntries={['/arena/counter']}>
       <ArenaProvider>
         <Routes>
-          <Route path="/arena/:challengeId" element={<ChallengeReady />} />
+          <Route path="/arena/:challengeId" element={<><ChallengeReady /><PracticeFlowBridge /></>} />
+          <Route path="/arena/:challengeId/session" element={<PracticeFlowBridge />} />
           <Route path="/arena/:challengeId/complete" element={<ChallengeComplete />} />
         </Routes>
       </ArenaProvider>
@@ -1040,11 +1041,35 @@ it('displays ChallengeReady exhausted and claimed reward notices and Practice Mo
     'You have used all three attempts for this challenge. You can continue practising, but this challenge is no longer eligible for XP rewards.',
   );
 
-  // Start mocked practice session and complete it
-  act(() => screen.getByRole('button', { name: /Start/i }).click());
-  await screen.findByRole('heading', { name: /Challenge Completed/i }).catch(async () => {
-    // Wait for DebugSession or navigate directly after start
+  // Start mocked practice session, submit fix, and verify Practice Mode completion
+  function PracticeFlowBridge() {
+    const { attempt, lastRun, submitFix } = useArena();
+    return (
+      <>
+        {attempt?.status === 'running' && !lastRun && (
+          <button type="button" onClick={() => void submitFix()}>
+            Submit practice fix
+          </button>
+        )}
+        {lastRun && <ChallengeComplete />}
+      </>
+    );
+  }
+  const startBtn = screen.getByRole('button', { name: /Start/i });
+  await act(async () => {
+    startBtn.click();
   });
+  const submitPracticeBtn = await screen.findByRole('button', { name: 'Submit practice fix' });
+  await act(async () => {
+    submitPracticeBtn.click();
+  });
+  // ChallengeComplete is rendered by PracticeFlowBridge once lastRun settles
+  expect(await screen.findByRole('heading', { name: /Challenge Completed/i })).toBeTruthy();
+  expect(screen.getByText('Practice Mode (0 XP)')).toBeTruthy();
+  expect(
+    screen.getByText('Challenge completed successfully! No additional XP was awarded because this challenge is no longer eligible for rewards.'),
+  ).toBeTruthy();
+  expect(screen.queryByText(/^\+\d+ XP$/)).toBeNull();
 });
 
 it('displays claimed notice, completes Practice Mode with 0 XP explanation, and reconciles reward state safely', async () => {
@@ -1175,9 +1200,10 @@ it('displays claimed notice, completes Practice Mode with 0 XP explanation, and 
   expect(screen.queryByText(/^\+\d+ XP$/)).toBeNull();
 });
 
-it('reconciles reward state on life-consuming failures and socket updates, preserves on infra_error, and never clears auth on optional reward-states 401/404', async () => {
+it('reconciles reward state on life-consuming failures and socket updates, preserves on infra_error, releases controls while reward lookup is pending, and never clears auth on optional reward-states 401/404', async () => {
   const alice = token('alice');
-  let rewardMode: '200' | '401' | '404' = '401';
+  let rewardMode: '200' | '401' | '404' | 'slow' = '401';
+  let slowRewardDeferred = pendingResponse();
   let remainingLives = 3;
   let nextAttemptVerdict: 'failed' | 'infra_error' = 'failed';
 
@@ -1186,6 +1212,7 @@ it('reconciles reward state on life-consuming failures and socket updates, prese
     if (path.endsWith('/sessions/reward-states')) {
       if (rewardMode === '401') return Response.json({ error: 'Unauthorized' }, { status: 401 });
       if (rewardMode === '404') return Response.json({ error: 'Not found' }, { status: 404 });
+      if (rewardMode === 'slow') return slowRewardDeferred.promise;
       return Response.json({
         items: [
           {
@@ -1201,6 +1228,9 @@ it('reconciles reward state on life-consuming failures and socket updates, prese
     }
     if (path.endsWith('/sessions')) {
       return Response.json(session({ livesRemaining: remainingLives, practiceMode: false, rewardEligible: true }), { status: 201 });
+    }
+    if (path.endsWith('/sessions/session-a')) {
+      return Response.json(session({ status: 'active', livesRemaining: remainingLives, stateVersion: 2 }));
     }
     if (path.endsWith('/sessions/session-a/attempts')) {
       if (nextAttemptVerdict === 'infra_error') {
@@ -1260,15 +1290,39 @@ it('reconciles reward state on life-consuming failures and socket updates, prese
   await act(async () => { await result.current.refreshProgress(); });
   expect(getAccessToken()).toBe(alice);
 
-  // Start session and fail once -> rewardState reconciles to 2 lives
-  rewardMode = '200';
+  // Start session and fail once with a slow reward-states lookup -> submitting releases immediately
+  rewardMode = 'slow';
+  slowRewardDeferred = pendingResponse();
   await act(async () => { await result.current.startAttempt('counter'); });
   await act(async () => { await result.current.submitFix(); });
+  expect(result.current.submitting).toBe(false);
+  expect(result.current.lastAttempt?.evaluationStatus).toBe('failed');
+
+  await act(async () => {
+    slowRewardDeferred.resolve(
+      Response.json({
+        items: [
+          {
+            challengeId: 'counter-id',
+            challengeSlug: 'counter',
+            rewardStatus: 'available',
+            remainingLives: 2,
+            claimedAt: null,
+            exhaustedAt: null,
+          },
+        ],
+      }),
+    );
+  });
   await waitFor(() => expect(result.current.rewardStates.counter?.remainingLives).toBe(2));
 
-  // infra_error preserves rewardState (still 2 lives)
+  // Resume session to running and submit infra_error -> evaluator reached, lives unchanged
+  rewardMode = '200';
+  await act(async () => { await result.current.resumeAttempt(); });
+  expect(result.current.attempt?.status).toBe('running');
   nextAttemptVerdict = 'infra_error';
   await act(async () => { await result.current.submitFix(); });
+  expect(result.current.lastAttempt?.evaluationStatus).toBe('infra_error');
   expect(result.current.rewardStates.counter?.remainingLives).toBe(2);
 
   // Socket session.updated with reduced lives reconciles rewardState
