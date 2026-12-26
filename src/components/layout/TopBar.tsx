@@ -10,7 +10,7 @@ import {
   SettingsIcon,
   LogOutIcon,
 } from 'lucide-react';
-import { getStoredUser } from '../../utils/auth';
+import { clearStoredUser, getStoredUser } from '../../utils/auth';
 import { subscribeAccessToken } from '../../utils/accessToken';
 
 interface TopBarProps {
@@ -164,8 +164,15 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
                     to="/login"
                     onClick={async event => {
                       event.preventDefault();
-                      try { await logout(); window.location.assign("/login"); } catch { authToast.error("Sign out failed. Please try again."); }
+                      try {
+                        await logout();
+                      } catch {
+                        // Ignore backend logout failure in quick-login preview mode
+                      }
+                      clearStoredUser();
+                      localStorage.removeItem('devcraft_preview_role');
                       setProfileDropdownOpen(false);
+                      window.location.assign('/login');
                     }}
                     className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 transition-colors"
                   >
