@@ -690,7 +690,9 @@ function Workspace({ children, title }: { children: ReactNode; title: string }) 
   return <main className="min-h-screen bg-canvas p-4 text-ink sm:p-8"><div className="mx-auto max-w-5xl"><header className="mb-8 flex items-center justify-between gap-4"><h1 className="text-2xl font-bold">{title}</h1><button className={button} onClick={() => void logout().then(() => navigate('/login')).catch(e => setError(messageOf(e)))}>Sign out</button></header>{error && <p role="alert">{error}</p>}{children}</div></main>;
 }
 export function MentorHome() {
+  const navigate = useNavigate();
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
+  const hasStudentRole = userHasRole(user, 'student');
   return <Workspace title="Mentor account">
     <section className="rounded-2xl border border-line bg-white p-6 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -706,6 +708,15 @@ export function MentorHome() {
       <p className="text-sm text-muted">
         Direct handoff to Mentor Hub is temporarily unavailable while mentorship service identity and profile ownership verification are being completed.
       </p>
+      {hasStudentRole && (
+        <button
+          type="button"
+          onClick={() => navigate('/dashboard')}
+          className={button + ' mt-2'}
+        >
+          Go to Student Dashboard
+        </button>
+      )}
     </section>
   </Workspace>;
 }

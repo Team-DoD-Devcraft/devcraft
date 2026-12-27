@@ -10,7 +10,7 @@ import {
   SettingsIcon,
   LogOutIcon,
 } from 'lucide-react';
-import { getStoredUser } from '../../utils/auth';
+import { getStoredUser, userHasRole } from '../../utils/auth';
 import { subscribeAccessToken } from '../../utils/accessToken';
 
 interface TopBarProps {
@@ -144,6 +144,16 @@ export function TopBar({ onOpenMenu }: TopBarProps) {
                   ) : null}
                 </div>
                 <div className="pt-1 space-y-0.5">
+                  {userHasRole(storedUser, 'student') && userHasRole(storedUser, 'mentor') && (
+                    <Link
+                      to="/mentor"
+                      onClick={() => setProfileDropdownOpen(false)}
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                    >
+                      <UserIcon className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Mentor account</span>
+                    </Link>
+                  )}
                   <Link
                     to="/profile"
                     onClick={() => setProfileDropdownOpen(false)}
