@@ -149,6 +149,7 @@ describe('Central Auth mentor onboarding & security regressions', () => {
       firstName: 'Linus',
       email: 'linus@example.com',
       role: 'mentor',
+      roles: ['mentor'],
       username: 'linus',
       initials: 'LT',
     });
@@ -166,6 +167,32 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(screen.getByText(/approved and email-verified/i)).toBeTruthy();
     expect(screen.queryByRole('link', { name: /mentorship/i })).toBeNull();
     expect(document.querySelector('a[href*="/mentorship"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Go to Student Dashboard/i })).toBeNull();
+  });
+
+  it('shows a functional Student Dashboard button for Student+Mentor accounts', () => {
+    const token = createJwt('dual-mentor');
+    setAccessToken(token);
+    saveStoredUser({
+      subject: 'dual-mentor',
+      fullName: 'Dual Mentor',
+      firstName: 'Dual',
+      email: 'dual@example.com',
+      role: 'mentor',
+      roles: ['student', 'mentor'],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/mentor']}>
+        <Routes>
+          <Route path="/mentor" element={<MentorHome />} />
+          <Route path="/dashboard" element={<div>Student Dashboard</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Go to Student Dashboard/i }));
+    expect(screen.getByText('Student Dashboard')).toBeTruthy();
   });
 
   it('isolates state and discards stale async responses when the authenticated subject changes', async () => {
@@ -560,6 +587,8 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     expect(resolvePostAuthRedirect('/dashboard', 'student')).toBe('/dashboard');
     expect(resolvePostAuthRedirect('/dashboard', 'admin')).toBe('/admin/central-auth/mentors');
     expect(resolvePostAuthRedirect('/admin/central-auth/mentors', 'admin')).toBe('/admin/central-auth/mentors');
+    expect(resolvePostAuthRedirect('/dashboard', 'mentor', ['student', 'mentor'])).toBe('/dashboard');
+    expect(resolvePostAuthRedirect('/mentor', 'mentor', ['student', 'mentor'])).toBe('/mentor');
 
     const mentorToken = createJwt('mentor-redirect');
     vi.stubGlobal(
@@ -601,6 +630,48 @@ describe('Central Auth mentor onboarding & security regressions', () => {
 
     await screen.findByText('Mentor Home Route');
     expect(screen.queryByText('Arena Route')).toBeNull();
+  });
+
+  it('redirects Student+Mentor normal login to the Student Dashboard by default', async () => {
+    const dualToken = createJwt('dual-login');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation((url: string) => {
+        if (url === '/api/auth/oauth/providers') {
+          return Promise.resolve(Response.json({ google: false, github: false }));
+        }
+        if (url === '/api/auth/login') {
+          return Promise.resolve(Response.json({
+            accessToken: dualToken,
+            user: {
+              subject: 'dual-login',
+              fullName: 'Dual Login',
+              email: 'dual-login@example.com',
+              role: 'mentor',
+              roles: ['student', 'mentor'],
+            },
+          }));
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      }),
+    );
+
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route path="/dashboard" element={<div>Student Dashboard Route</div>} />
+          <Route path="/mentor" element={<div>Mentor Account Route</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByLabelText('Email address'), { target: { value: 'dual-login@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'CorrectHorse123!' } });
+    fireEvent.click(screen.getByRole('button', { name: /log in/i }));
+
+    await screen.findByText('Student Dashboard Route');
+    expect(screen.queryByText('Mentor Account Route')).toBeNull();
   });
 
   it('rejects superseded login responses and prevents stale refresh failures from clearing a newer session', async () => {
