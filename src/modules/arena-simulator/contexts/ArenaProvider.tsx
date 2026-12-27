@@ -175,6 +175,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
   const [nextPublication, setNextPublication] = useState<string | null>(null);
   const progressRequest = useRef(0);
   const rewardRequestRef = useRef(0);
+  const rewardAppliedRequestRef = useRef(0);
   const catalogRequestRef = useRef(0);
   const catalogLoadingMoreRef = useRef(false);
   const catalogFiltersRef = useRef<ChallengeFilters>({});
@@ -401,11 +402,12 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     const rewardReqId = ++rewardRequestRef.current;
     try {
       const res = await api.getMyRewardStates();
-      if (rewardReqId !== rewardRequestRef.current || getArenaAccessToken() !== requestToken) return;
+      if (rewardReqId < rewardAppliedRequestRef.current || getArenaAccessToken() !== requestToken) return;
       const map: Record<string, ChallengeRewardStateDTO> = {};
       for (const item of res.items) {
         map[item.challengeSlug] = item;
       }
+      rewardAppliedRequestRef.current = rewardReqId;
       setRewardStates(map);
     } catch {
       // Optional reward-state lookup failures must not clear shared authentication or overwrite existing state.
@@ -416,13 +418,12 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
     const requestToken = authTokenRef.current;
     if (!requestToken) return;
     const request = ++progressRequest.current;
-    const rewardReqId = ++rewardRequestRef.current;
-    const [progress, history, catalog, board, rewards] = await Promise.allSettled([
+    void reconcileRewardStates();
+    const [progress, history, catalog, board] = await Promise.allSettled([
       api.getMyProgress(),
       api.getMyXpHistory(25),
       api.getMyBadges(),
       api.getLeaderboard('global', 1),
-      typeof api.getMyRewardStates === 'function' ? api.getMyRewardStates() : Promise.resolve({ items: [] }),
     ]);
     if (request !== progressRequest.current || getArenaAccessToken() !== requestToken) return;
     setProgressStatus(progress.status === 'fulfilled' ? 'ready' : 'error');
@@ -443,14 +444,7 @@ function ArenaSession({ children, authToken }: { children: ReactNode; authToken:
       setRankStatus('error');
       setNextPublication(null);
     }
-    if (rewards.status === 'fulfilled' && rewardReqId === rewardRequestRef.current) {
-      const map: Record<string, ChallengeRewardStateDTO> = {};
-      for (const item of rewards.value.items) {
-        map[item.challengeSlug] = item;
-      }
-      setRewardStates(map);
-    }
-  }, [api]);
+  }, [api, reconcileRewardStates]);
 
   // Initial authenticated hydration + active session recovery on mount/account change.
   // Same-user token refreshes keep ArenaSession mounted and must not re-hydrate or overwrite unsaved edits.

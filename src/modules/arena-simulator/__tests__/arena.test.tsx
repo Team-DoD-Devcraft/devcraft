@@ -168,6 +168,48 @@ describe('Arena authentication', () => {
       new Headers(init.headers).get('authorization') === 'Bearer ' + alice)).toBe(true);
   });
 
+  it('restores an active session without waiting for optional reward-state hydration', async () => {
+    const alice = token('alice');
+    const reward = pendingResponse();
+    const network = mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/sessions/reward-states')) return reward.promise;
+      if (path.endsWith('/sessions/active')) return Response.json(session());
+    });
+    setAccessToken(alice);
+    const { result } = renderArena();
+
+    await waitFor(() => expect(result.current.hydrating).toBe(false));
+    expect(result.current.attempt?.sessionId).toBe('session-a');
+    expect(network.mock.calls.some(([url]) => String(url).endsWith('/sessions/reward-states'))).toBe(true);
+
+    await act(async () => {
+      reward.resolve(Response.json({ items: [] }));
+    });
+  });
+
+  it('keeps an earlier successful reward response when a newer optional refresh fails', async () => {
+    const alice = token('alice');
+    const firstReward = pendingResponse();
+    let rewardCalls = 0;
+    mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/sessions/reward-states')) {
+        rewardCalls += 1;
+        return rewardCalls === 1
+          ? firstReward.promise
+          : Response.json({ error: 'temporary failure' }, { status: 503 });
+      }
+    });
+    setAccessToken(alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.hydrating).toBe(false));
+
+    await act(async () => { await result.current.refreshProgress(); });
+    await act(async () => {
+      firstReward.resolve(Response.json({ items: [{ challengeSlug: 'counter', challengeId: 'counter-id', rewardStatus: 'available', remainingLives: 2, claimedAt: null, exhaustedAt: null }] }));
+    });
+    await waitFor(() => expect(result.current.rewardStates.counter?.remainingLives).toBe(2));
+  });
+
   it('stays signed out without a token and reacts to a central sign-in', async () => {
     const alice = token('alice');
     const network = mockBackend({ [alice]: 'alice' });
@@ -1205,7 +1247,7 @@ it('reconciles reward state on life-consuming failures and socket updates, prese
   let rewardMode: '200' | '401' | '404' | 'slow' = '401';
   let slowRewardDeferred = pendingResponse();
   let remainingLives = 3;
-  let nextAttemptVerdict: 'failed' | 'infra_error' = 'failed';
+  let nextAttemptVerdict: 'failed_assertion' | 'infra_error' = 'failed_assertion';
 
   mockBackend({ [alice]: 'alice' }, ({ path }) => {
     if (path.endsWith('/me/progress')) return Response.json(progress('alice', 0));
@@ -1264,7 +1306,7 @@ it('reconciles reward state on life-consuming failures and socket updates, prese
           submittedAt: new Date().toISOString(),
           receiptRemainingSeconds: 50,
           receiptLivesRemaining: 3,
-          evaluationStatus: 'failed',
+          evaluationStatus: 'failed_assertion',
           feedback: { summary: '0/1 passed', passedTests: 0, totalTests: 1, failedTests: [], diagnostics: { terminalLogs: [], browserLogs: [], compilerErrors: [] } },
           executionTimeMs: 10,
           queueTimeMs: 1,
@@ -1296,7 +1338,7 @@ it('reconciles reward state on life-consuming failures and socket updates, prese
   await act(async () => { await result.current.startAttempt('counter'); });
   await act(async () => { await result.current.submitFix(); });
   expect(result.current.submitting).toBe(false);
-  expect(result.current.lastAttempt?.evaluationStatus).toBe('failed');
+  expect(result.current.lastAttempt?.evaluationStatus).toBe('failed_assertion');
 
   await act(async () => {
     slowRewardDeferred.resolve(

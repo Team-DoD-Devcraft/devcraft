@@ -626,7 +626,11 @@ export function MentorInvitationRegister() {
                 {accountExistsLinkRequired && (
                   <Link
                     to={loginRedirectUrl}
-                    onClick={() => setPendingInvitationToken(token)}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      setPendingInvitationToken(token);
+                      navigate(loginRedirectUrl);
+                    }}
                     className="block rounded-xl border border-brand px-4 py-2.5 text-center text-sm font-semibold text-brand hover:bg-brand/5"
                   >
                     Sign in to existing Student account to link Mentor role
@@ -641,7 +645,11 @@ export function MentorInvitationRegister() {
                 Already have a DevCraft Student account?{' '}
                 <Link
                   to={loginRedirectUrl}
-                  onClick={() => setPendingInvitationToken(token)}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    setPendingInvitationToken(token);
+                    navigate(loginRedirectUrl);
+                  }}
                   className="font-semibold text-brand hover:underline"
                 >
                   Sign in to link your account
@@ -656,7 +664,21 @@ export function MentorInvitationRegister() {
 }
 
 export function MentorVerify() {
-  return <Navigate to="/login" replace />;
+  return (
+    <AuthLayout
+      mode="login"
+      title="Mentor activation link replaced"
+      subtitle="Mentor activation now uses a private invitation link."
+    >
+      <div className="space-y-4 text-sm text-ink">
+        <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+          This older Mentor activation link is no longer valid. If your application was approved, ask an administrator to resend your invitation email.
+        </p>
+        <p className="text-muted">The replacement email contains a single-use link to complete registration or link your existing Student account.</p>
+        <Link to="/login" className={button + ' block w-full text-center'}>Return to login</Link>
+      </div>
+    </AuthLayout>
+  );
 }
 function Workspace({ children, title }: { children: ReactNode; title: string }) {
   const navigate = useNavigate();
@@ -760,12 +782,16 @@ export function MentorAdmin() {
   const [decidingIds, setDecidingIds] = useState<Set<string>>(() => new Set());
   const [resendingIds, setResendingIds] = useState<Set<string>>(() => new Set());
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+  const [reviewingIds, setReviewingIds] = useState<Set<string>>(() => new Set());
+  const [revokingIds, setRevokingIds] = useState<Set<string>>(() => new Set());
   const [uncertainDecisions, setUncertainDecisions] = useState<Record<string, UncertainDecision>>({});
   const subjectEpochRef = useRef(0);
   const listRequestIdRef = useRef(0);
   const decidingRef = useRef<Set<string>>(new Set());
   const resendingRef = useRef<Set<string>>(new Set());
   const downloadingRef = useRef<Set<string>>(new Set());
+  const reviewMutationRef = useRef<Set<string>>(new Set());
+  const revokeMutationRef = useRef<Set<string>>(new Set());
   const activeControllersRef = useRef<Set<AbortController>>(new Set());
 
   const selected = items.find(item => item._id === selectedId) ?? null;
@@ -814,6 +840,8 @@ export function MentorAdmin() {
     const deciding = decidingRef.current;
     const resending = resendingRef.current;
     const downloading = downloadingRef.current;
+    const reviewing = reviewMutationRef.current;
+    const revoking = revokeMutationRef.current;
     return () => {
       subjectEpochRef.current += 1;
       listRequestIdRef.current += 1;
@@ -822,6 +850,8 @@ export function MentorAdmin() {
       deciding.clear();
       resending.clear();
       downloading.clear();
+      reviewing.clear();
+      revoking.clear();
     };
   }, []);
 
@@ -833,6 +863,8 @@ export function MentorAdmin() {
     decidingRef.current.clear();
     resendingRef.current.clear();
     downloadingRef.current.clear();
+    reviewMutationRef.current.clear();
+    revokeMutationRef.current.clear();
     setItems([]);
     setTotal(0);
     setSelectedId(null);
@@ -844,6 +876,8 @@ export function MentorAdmin() {
     setDecidingIds(new Set());
     setResendingIds(new Set());
     setDownloadingIds(new Set());
+    setReviewingIds(new Set());
+    setRevokingIds(new Set());
     setUncertainDecisions({});
   }, [user.subject]);
 
@@ -1178,30 +1212,56 @@ export function MentorAdmin() {
 
   async function markUnderReview() {
     const target = selected;
-    if (!target || isSelectedMutating) return;
+    if (!target) return;
     const targetId = target._id;
+    if (reviewMutationRef.current.has(targetId) || isSelectedMutating) return;
     const note = (draftNotes[targetId] ?? target.reviewNotes ?? '').trim();
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), ADMIN_DECISION_TIMEOUT_MS);
+    reviewMutationRef.current.add(targetId);
+    activeControllersRef.current.add(controller);
+    setReviewingIds(prev => withSetItem(prev, targetId, true));
     setActionError('');
     try {
-      await api(`admin/mentors/${encodeURIComponent(targetId)}/start-review`, { note });
+      await api(`admin/mentors/${encodeURIComponent(targetId)}/start-review`, { note }, controller.signal);
       setApplicantNotice(targetId, `Marked ${applicantLabel(target)} as under review.`, false);
       setVersion(v => v + 1);
     } catch (e) {
-      setActionError(`Could not update review status for ${applicantLabel(target)}: ${messageOf(e)}`);
+      if (!controller.signal.aborted) {
+        setActionError(`Could not update review status for ${applicantLabel(target)}: ${messageOf(e)}`);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      activeControllersRef.current.delete(controller);
+      reviewMutationRef.current.delete(targetId);
+      setReviewingIds(prev => withSetItem(prev, targetId, false));
     }
   }
 
   async function revokeInvitation() {
     const target = selected;
-    if (!target || isSelectedMutating) return;
+    if (!target) return;
     const targetId = target._id;
+    if (revokeMutationRef.current.has(targetId) || isSelectedMutating) return;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), ADMIN_DECISION_TIMEOUT_MS);
+    revokeMutationRef.current.add(targetId);
+    activeControllersRef.current.add(controller);
+    setRevokingIds(prev => withSetItem(prev, targetId, true));
     setActionError('');
     try {
-      await api(`admin/mentors/${encodeURIComponent(targetId)}/revoke-invitation`, {});
+      await api(`admin/mentors/${encodeURIComponent(targetId)}/revoke-invitation`, {}, controller.signal);
       setApplicantNotice(targetId, `Revoked active invitation for ${applicantLabel(target)}.`, false);
       setVersion(v => v + 1);
     } catch (e) {
-      setActionError(`Could not revoke invitation for ${applicantLabel(target)}: ${messageOf(e)}`);
+      if (!controller.signal.aborted) {
+        setActionError(`Could not revoke invitation for ${applicantLabel(target)}: ${messageOf(e)}`);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      activeControllersRef.current.delete(controller);
+      revokeMutationRef.current.delete(targetId);
+      setRevokingIds(prev => withSetItem(prev, targetId, false));
     }
   }
 
@@ -1250,7 +1310,9 @@ export function MentorAdmin() {
   const isSelectedResending = selected ? resendingIds.has(selected._id) : false;
   const isSelectedDownloading = selected ? downloadingIds.has(selected._id) : false;
   const isSelectedUncertain = selected ? selected._id in uncertainDecisions : false;
-  const isSelectedMutating = isSelectedDeciding || isSelectedResending;
+  const isSelectedReviewing = selected ? reviewingIds.has(selected._id) : false;
+  const isSelectedRevoking = selected ? revokingIds.has(selected._id) : false;
+  const isSelectedMutating = isSelectedDeciding || isSelectedResending || isSelectedReviewing || isSelectedRevoking;
 
   return <Workspace title="Mentor application review">
     <div className="mb-6 flex gap-2 border-b border-line pb-3">

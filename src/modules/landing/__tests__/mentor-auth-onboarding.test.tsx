@@ -444,13 +444,61 @@ describe('Central Auth mentor onboarding & security regressions', () => {
     });
     adminView.unmount();
 
-    // MentorVerify is retired and redirects to /login
+    // Obsolete MentorVerify links show the invitation recovery page.
     render(
       <MemoryRouter initialEntries={['/mentor/verify']}>
         <AppRoutes />
       </MemoryRouter>,
     );
-    await screen.findByRole('heading', { name: /Log in/i });
+    await screen.findByRole('heading', { name: /Mentor activation link replaced/i });
+  });
+
+  it('synchronously guards duplicate review and invitation revocation submissions', async () => {
+    const adminToken = createJwt('admin-guard');
+    setAccessToken(adminToken);
+    saveStoredUser({ subject: 'admin-guard', fullName: 'Admin Guard', email: 'admin@example.com', role: 'admin', roles: ['admin'] });
+    const reviewDeferred = deferred<Response>();
+    let reviewCalls = 0;
+    const pendingApplicant = makeApplicant('review-app', 'Review Applicant', 'review@example.com');
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.startsWith('/api/auth/admin/mentors?')) return Promise.resolve(Response.json({ applications: [pendingApplicant], total: 1 }));
+      if (url === '/api/auth/admin/mentors/review-app/start-review') {
+        reviewCalls += 1;
+        return reviewDeferred.promise;
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    }));
+    const reviewView = render(<MemoryRouter><MentorAdmin /></MemoryRouter>);
+    await screen.findByText('Review Applicant');
+    fireEvent.click(screen.getByRole('button', { name: /Review Applicant/i }));
+    const reviewButton = screen.getByRole('button', { name: /Mark under review/i });
+    fireEvent.click(reviewButton);
+    fireEvent.click(reviewButton);
+    expect(reviewCalls).toBe(1);
+    expect((reviewButton as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { reviewDeferred.resolve(Response.json({ status: 'under_review' })); });
+    reviewView.unmount();
+
+    const revokeDeferred = deferred<Response>();
+    let revokeCalls = 0;
+    const approvedApplicant = { ...makeApplicant('revoke-app', 'Revoke Applicant', 'revoke@example.com', 'approved'), invitation: { status: 'sent', expiresAt: '2027-01-01T00:00:00.000Z' } };
+    vi.stubGlobal('fetch', vi.fn().mockImplementation((url: string) => {
+      if (url.startsWith('/api/auth/admin/mentors?')) return Promise.resolve(Response.json({ applications: [approvedApplicant], total: 1 }));
+      if (url === '/api/auth/admin/mentors/revoke-app/revoke-invitation') {
+        revokeCalls += 1;
+        return revokeDeferred.promise;
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    }));
+    render(<MemoryRouter><MentorAdmin /></MemoryRouter>);
+    await screen.findByText('Revoke Applicant');
+    fireEvent.click(screen.getByRole('button', { name: /Revoke Applicant/i }));
+    const revokeButton = screen.getByRole('button', { name: /Revoke invitation/i });
+    fireEvent.click(revokeButton);
+    fireEvent.click(revokeButton);
+    expect(revokeCalls).toBe(1);
+    expect((revokeButton as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { revokeDeferred.resolve(Response.json({ status: 'revoked' })); });
   });
 
   it('downloads applicant-specific sanitized CV filenames with bearer authorization', async () => {
