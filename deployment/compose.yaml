@@ -1,0 +1,136 @@
+name: devcraft
+
+services:
+  gateway:
+    build:
+      context: ${FRONTEND_CONTEXT:-..}
+      dockerfile: Dockerfile
+      args:
+        VITE_ARENA_API_URL: /
+        VITE_THEORY_DOJO_API_URL: /api/theory-dojo
+    image: ${FRONTEND_IMAGE:-devcraft-frontend:local}
+    depends_on:
+      auth:
+        condition: service_healthy
+      arena:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:80"
+    secrets:
+      - auth_ca
+    networks:
+      - gateway
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1/health | grep -qx ok"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  auth:
+    build:
+      context: ${AUTH_CONTEXT:-../../devcraft-auth-backend}
+      dockerfile: Dockerfile
+    image: ${AUTH_IMAGE:-devcraft-auth:local}
+    env_file:
+      - ${AUTH_ENV_FILE:-./env/auth.env}
+    secrets:
+      - auth_jwt_private_key
+      - auth_tls_key
+      - auth_tls_cert
+    volumes:
+      - auth_uploads:/var/lib/devcraft-auth/mentor-cvs
+    networks:
+      - gateway
+      - backend
+    expose:
+      - "5006"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-check-certificate -q -O - https://127.0.0.1:5006/api/auth/ready | grep -q 'ready'"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  arena:
+    build:
+      context: ${ARENA_CONTEXT:-../../devcraft-debug-arena-backend}
+      dockerfile: Dockerfile
+    image: ${ARENA_IMAGE:-devcraft-arena:local}
+    depends_on:
+      auth:
+        condition: service_healthy
+    env_file:
+      - ${ARENA_ENV_FILE:-./env/arena.env}
+    secrets:
+      - auth_ca
+      - evaluator_worker_shared_secret
+    networks:
+      - gateway
+      - backend
+    expose:
+      - "5003"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5003/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+volumes:
+  auth_uploads:
+
+networks:
+  gateway:
+    internal: true
+  backend:
+    internal: true
+
+secrets:
+  auth_jwt_private_key:
+    file: ${SECRETS_DIR:-./secrets}/jwt-private-key.pem
+  auth_tls_key:
+    file: ${SECRETS_DIR:-./secrets}/auth-tls-key.pem
+  auth_tls_cert:
+    file: ${SECRETS_DIR:-./secrets}/auth-tls-cert.pem
+  auth_ca:
+    file: ${SECRETS_DIR:-./secrets}/auth-ca.pem
+  evaluator_worker_shared_secret:
+    file: ${SECRETS_DIR:-./secrets}/evaluator-worker-shared-secret.txt
