@@ -1,10 +1,12 @@
-import { MentorSignup, MentorConfirmation, MentorVerify, MentorHome, MentorAdmin, RoleRoute } from './modules/landing/pages/MentorOnboarding';
+import { MentorConfirmation, MentorInvitationRegister, MentorVerify, MentorHome, MentorAdmin, RoleRoute } from './modules/landing/pages/MentorOnboarding';
 import { AuthenticatedRoute } from './components/layout/AuthenticatedRoute';
 import {
   Landing,
   Login,
   Signup,
+  VerifyEmail,
   ForgotPassword,
+  ResetPassword,
   MentorProfileSetup,
   AuthCallback,
 } from './modules/landing';
@@ -48,16 +50,20 @@ export function AppRoutes() {
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
+          <Route path="/verify-email" element={<VerifyEmail />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/admin/mentors" element={<Navigate to="/admin/central-auth/mentors" replace />} />
-          <Route path="/mentor/register" element={<Navigate to="/mentor/signup" replace />} />
-          <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
-          <Route path="/mentor/signup" element={<MentorSignup />} />
+          <Route path="/mentor/register" element={<MentorInvitationRegister />} />
+          <Route path="/mentor/signup" element={<Navigate to="/signup?type=mentor" replace />} />
           <Route path="/mentor/confirmation" element={<MentorConfirmation />} />
           <Route path="/mentor/verify" element={<MentorVerify />} />
           <Route element={<AuthenticatedRoute />}>
-          <Route element={<RoleRoute role="mentor" />}><Route path="/mentor" element={<MentorHome />} /></Route>
+          <Route element={<RoleRoute role="mentor" />}>
+            <Route path="/mentor" element={<MentorHome />} />
+            <Route path="/mentor/profile/setup" element={<MentorProfileSetup />} />
+          </Route>
           <Route element={<RoleRoute role="admin" />}><Route path="/admin/central-auth/mentors" element={<MentorAdmin />} /></Route>
           <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
           <Route element={<AppShell />}>
@@ -67,6 +73,7 @@ export function AppRoutes() {
               <Route path="/arena/*" element={<ArenaFeature />} />
               <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
               <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
+              <Route path="/mentorship/*" element={<MentorshipRoutes />} />
             </Route>
 
             {/* Feature 01: Guided Coding Workspace */}
@@ -96,7 +103,6 @@ export function AppRoutes() {
             {/* Other Feature Modules - Handled by ComingSoon until each member connects their module */}
             <Route path="/blogs/*" element={<ComingSoon />} />
             <Route path="/community/*" element={<CommunityRoutes />} />
-            <Route path="/mentorship/*" element={<MentorshipRoutes />} />
 
             {/* Utility Pages */}
             <Route path="/settings" element={<ComingSoon />} />

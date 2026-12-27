@@ -15,12 +15,17 @@ export function ChallengeComplete() {
   const { lastRun, profile } = useArena();
   if (!challenge || !lastRun || lastRun.challengeId !== challenge.id) return <Navigate to="/arena" replace />;
 
+  const isPractice = Boolean(lastRun.practiceMode || lastRun.xpEarned === 0);
+  const practiceReason =
+    'Challenge completed successfully! No additional XP was awarded because this challenge is no longer eligible for rewards.';
+
   const stats = [
     {
       icon: StarIcon,
-      value: <CountUp value={lastRun.xpEarned} prefix="+" suffix=" XP" />,
-      label:
-        lastRun.baseXP !== undefined
+      value: <CountUp value={lastRun.xpEarned} prefix={isPractice ? '' : '+'} suffix=" XP" />,
+      label: isPractice
+        ? 'Practice Mode (0 XP)'
+        : lastRun.baseXP !== undefined
           ? `${lastRun.baseXP} base + ${lastRun.timeBonus ?? 0} time + ${lastRun.livesBonus ?? 0} lives`
           : 'earned',
       tone: 'bg-brand-50 text-brand-600',
@@ -54,6 +59,14 @@ export function ChallengeComplete() {
             </Reveal>
           ))}
         </div>
+
+        {isPractice && (
+          <Reveal delay={0.07}>
+            <div className="rounded-2xl border border-warn-200 bg-warn-50 px-5 py-4 text-sm text-ink">
+              {practiceReason}
+            </div>
+          </Reveal>
+        )}
 
         {lastRun.newlyGrantedBadges && lastRun.newlyGrantedBadges.length > 0 && (
           <Reveal delay={0.08}>
