@@ -23,6 +23,9 @@ interface Achievement {
 export function MyXpRank() {
   const { profile, badges, xpHistory, authRequired, authError } = useArena();
   const info = levelInfo(profile.totalXp);
+  const displayLabel =
+    profile.username ||
+    (profile.fullName && profile.fullName !== 'Arena Learner' ? profile.fullName : 'Learner');
 
   const badgeAchievements: Achievement[] = badges
     .filter(b => b.earned)
@@ -66,9 +69,9 @@ export function MyXpRank() {
           <h2 className="text-4xl font-extrabold tracking-tight text-ink">My XP and Rank</h2>
           <p className="mt-2 text-lg text-muted">Track your progress, see your badges, and keep climbing.</p>
         </div>
-        {profile.subject && (
+        {profile.username && (
           <Badge tone="neutral" mono>
-            ID: {profile.subject}
+            @{profile.username}
           </Badge>
         )}
       </div>
@@ -83,9 +86,9 @@ export function MyXpRank() {
       <Reveal>
         <section className="grid items-center gap-6 rounded-3xl border border-line bg-white/95 p-6 shadow-card backdrop-blur-sm sm:p-8 md:grid-cols-[auto_1fr]">
           <div className="flex items-center gap-5 md:border-r md:border-line md:pr-10">
-            <Avatar name={profile.fullName} size="xl" />
+            <Avatar name={displayLabel} size="xl" />
             <div>
-              <p className="text-2xl font-bold text-ink">{profile.fullName}</p>
+              <p className="text-2xl font-bold text-ink">{displayLabel}</p>
               <p className="mt-1 font-mono text-muted">Level {info.level}</p>
             </div>
           </div>

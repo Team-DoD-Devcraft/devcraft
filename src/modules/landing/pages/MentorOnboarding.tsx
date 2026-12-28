@@ -1,9 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
-import { Link, Navigate, Outlet, useNavigate } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { EyeIcon, EyeOffIcon } from 'lucide-react';
 import { AuthLayout } from '../components/AuthLayout';
 import { getAccessToken } from '../../../utils/accessToken';
-import { getStoredUser, subscribeStoredUser, type UserRole } from '../../../utils/auth';
-import { logout, roleHome } from '../../../utils/centralSession';
+import {
+  getStoredUser,
+  primaryUserRole,
+  resolveUserRoles,
+  subscribeStoredUser,
+  userHasRole,
+  type UserRole,
+} from '../../../utils/auth';
+import { authenticated, logout, restore, roleHome } from '../../../utils/centralSession';
 
 const input = 'mt-1 w-full rounded-xl border border-line bg-white px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-brand';
 const button = 'rounded-xl bg-brand px-4 py-3 text-sm font-semibold text-white disabled:opacity-50';
@@ -17,8 +25,8 @@ class ApiError extends Error {
 }
 async function readJsonSafely(response: Response, signal?: AbortSignal) {
   if (signal?.aborted) throw new Error('Request timed out. Please try again.');
-  return new Promise<Record<string, unknown>>((resolve) => {
-    const onAbort = () => resolve({});
+  return new Promise<Record<string, unknown>>((resolve, reject) => {
+    const onAbort = () => reject(new Error('Request timed out. Please try again.'));
     signal?.addEventListener('abort', onAbort, { once: true });
     response.json().then(
       (data) => {
@@ -27,6 +35,10 @@ async function readJsonSafely(response: Response, signal?: AbortSignal) {
       },
       () => {
         signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted) {
+          reject(new Error('Request timed out. Please try again.'));
+          return;
+        }
         resolve({});
       },
     );
@@ -63,14 +75,40 @@ function applicantLabel(applicant: { fullName: string; email: string }): string 
 }
 export function RoleRoute({ role }: { role: UserRole }) {
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
-  return user.subject && user.role === role
+  const roles = resolveUserRoles(user);
+  return user.subject && userHasRole(user, role)
     ? <Outlet key={user.subject} />
-    : <Navigate replace to={roleHome(user.role)} />;
+    : <Navigate replace to={roleHome(primaryUserRole(roles))} />;
 }
 function Field({ name, label, type = 'text', maxLength = 120 }: { name: string; label: string; type?: string; maxLength?: number }) {
-  return <label className="block text-sm font-medium text-ink">{label}<input className={input} name={name} type={type} required maxLength={maxLength}
-    {...(type === 'password' ? { minLength: 12, autoComplete: 'new-password' } : {})}
-    {...(type === 'number' ? { min: 0, max: 80, step: 1 } : {})} /></label>;
+  const [visible, setVisible] = useState(false);
+  const isPassword = type === 'password';
+  return (
+    <label className="block text-sm font-medium text-ink">
+      {label}
+      <div className="relative mt-1">
+        <input
+          className={isPassword ? 'w-full rounded-xl border border-line bg-white py-3 pl-4 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-brand' : input}
+          name={name}
+          type={isPassword && visible ? 'text' : type}
+          required
+          maxLength={maxLength}
+          {...(isPassword ? { minLength: 12, autoComplete: 'new-password' } : {})}
+          {...(type === 'number' ? { min: 0, max: 80, step: 1 } : {})}
+        />
+        {isPassword && (
+          <button
+            type="button"
+            onClick={() => setVisible((prev) => !prev)}
+            aria-label={visible ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+            className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+          >
+            {visible ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+          </button>
+        )}
+      </div>
+    </label>
+  );
 }
 export function MentorSignup() {
   const navigate = useNavigate();
@@ -107,31 +145,540 @@ export function MentorSignup() {
   </AuthLayout>;
 }
 export function MentorConfirmation() {
-  return <AuthLayout mode="signup" title="Application received" subtitle="Your mentor application is pending review."><p>Our administrators will review your information and CV. Once approved, you will receive an email with a verification code. Mentor access remains unavailable until verification is complete.</p><Link className="mt-6 block text-brand" to="/login">Return to login</Link></AuthLayout>;
+  const location = useLocation();
+  const state = (location.state as { applicationRef?: string } | null) ?? null;
+  return (
+    <AuthLayout
+      mode="signup"
+      title="Application received"
+      subtitle="Your mentor application is pending review."
+    >
+      <div className="space-y-4 text-sm text-ink">
+        {state?.applicationRef && (
+          <div className="rounded-xl border border-brand/20 bg-brand/5 px-4 py-3">
+            <span className="block text-xs font-semibold uppercase tracking-wide text-muted">
+              Application reference
+            </span>
+            <span className="mt-1 block font-mono text-base font-bold text-brand">
+              {state.applicationRef}
+            </span>
+          </div>
+        )}
+        <p>
+          Our administrators will review your professional details and CV. Once
+          approved, you will receive an email with a private registration
+          invitation link valid for 72 hours.
+        </p>
+        <p className="text-muted">
+          No mentor account or session is created until your application is
+          approved and you complete invitation registration.
+        </p>
+      </div>
+      <Link className="mt-6 block text-sm font-semibold text-brand hover:underline" to="/login">
+        Return to login
+      </Link>
+    </AuthLayout>
+  );
 }
-export function MentorVerify() {
-  const [email, setEmail] = useState(''), [code, setCode] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false), [done, setDone] = useState(false), [cooldown, setCooldown] = useState(0);
-  const submittingRef = useRef(false);
-  useEffect(() => { if (!cooldown) return; const timer = window.setTimeout(() => setCooldown(cooldown - 1), 1000); return () => window.clearTimeout(timer); }, [cooldown]);
-  async function act(verify: boolean) {
-    if (submittingRef.current || done) return;
-    if (!verify && cooldown > 0) return;
-    submittingRef.current = true;
-    setBusy(true); setError(''); setNotice('');
-    try { const result = await api(verify ? 'mentor/verify' : 'mentor/resend', verify ? { email, code } : { email });
-      if (verify) setDone(true); else { setCooldown(60); setNotice(typeof result.message === 'string' ? result.message : ''); }
-    } catch (e) { setError(messageOf(e)); } finally { submittingRef.current = false; setBusy(false); }
+
+function extractInvitationToken(search: string, hash: string): string {
+  const fromQuery = new URLSearchParams(search).get('token')?.trim();
+  if (fromQuery) return fromQuery;
+  const cleanHash = hash.startsWith('#') ? hash.slice(1) : hash;
+  return new URLSearchParams(cleanHash).get('token')?.trim() ?? '';
+}
+
+const INVITATION_CONTINUATION_TTL_MS = 10 * 60 * 1000;
+let pendingInvitationContinuation: { token: string; expiresAtMs: number } | null = null;
+
+function setPendingInvitationToken(token: string) {
+  if (!token) return;
+  pendingInvitationContinuation = {
+    token,
+    expiresAtMs: Date.now() + INVITATION_CONTINUATION_TTL_MS,
+  };
+}
+
+function getPendingInvitationToken(): string {
+  if (!pendingInvitationContinuation) return '';
+  if (pendingInvitationContinuation.expiresAtMs <= Date.now()) {
+    pendingInvitationContinuation = null;
+    return '';
   }
-  return <AuthLayout mode="login" title={done ? 'Email verified' : 'Verify your mentor account'} subtitle={done ? 'Your mentor account is active.' : 'After approval, enter the six-digit code from your email. Codes expire after 10 minutes.'}>
-    {done ? <Link to="/login" className={button}>Continue to login</Link> : <form className="space-y-4" onSubmit={e => { e.preventDefault(); void act(true); }}>
-      <label className="block text-sm font-medium">Email address<input className={input} type="email" required maxLength={254} value={email} onChange={e => setEmail(e.target.value)} /></label>
-      <label className="block text-sm font-medium">Verification code<input className={input} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required value={code} onChange={e => setCode(e.target.value)} /></label>
-      {error && <p role="alert" className="text-red-700">{error}</p>}{notice && <p role="status">{notice}</p>}
-      <button className={button} disabled={busy}>{busy ? 'Please wait…' : 'Verify email'}</button>
-      <button type="button" className="ml-3 text-sm text-brand disabled:opacity-50" disabled={busy || cooldown > 0 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)} onClick={() => void act(false)}>{cooldown ? `Resend in ${cooldown}s` : 'Resend code'}</button>
-    </form>}
-  </AuthLayout>;
+  return pendingInvitationContinuation.token;
+}
+
+function clearPendingInvitationToken() {
+  pendingInvitationContinuation = null;
+}
+
+export function MentorInvitationRegister() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [token] = useState(
+    () => extractInvitationToken(location.search, location.hash) || getPendingInvitationToken(),
+  );
+  const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
+  const isSignedIn = authenticated() && Boolean(user.subject);
+
+  const [sessionRestoring, setSessionRestoring] = useState(() => !authenticated());
+  const [validating, setValidating] = useState(true);
+  const [invitation, setInvitation] = useState<{
+    applicationRef: string;
+    applicantName: string;
+    maskedEmail: string;
+    expiresAt: string;
+  } | null>(null);
+  const [validationError, setValidationError] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [terms, setTerms] = useState(false);
+  const [error, setError] = useState('');
+  const [accountExistsLinkRequired, setAccountExistsLinkRequired] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [completedMode, setCompletedMode] = useState<'register' | 'link' | null>(null);
+  const [linkedSubject, setLinkedSubject] = useState<string | null>(null);
+  const [linkAdoptionError, setLinkAdoptionError] = useState('');
+  const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && (window.location.search || window.location.hash)) {
+      window.history.replaceState(window.history.state, '', window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authenticated()) {
+      setSessionRestoring(false);
+      return;
+    }
+    let active = true;
+    setSessionRestoring(true);
+    void restore().finally(() => {
+      if (active && mountedRef.current) {
+        setSessionRestoring(false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!token) {
+      setValidating(false);
+      setValidationError(
+        'This mentor invitation link is invalid, expired, or has already been used. If you just signed in, reopen the original invitation link from your email.',
+      );
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
+    setValidating(true);
+    setValidationError('');
+    void fetch('/api/auth/mentor/invitations/validate', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', 'X-DevCraft-Request': '1' },
+      body: JSON.stringify({ token }),
+    })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw new Error('Request timed out. Please try again.');
+        }
+        throw err;
+      })
+      .then(async (res) => {
+        const data = await readJsonSafely(res, controller.signal);
+        if (cancelled) return;
+        if (!res.ok || data.valid !== true) {
+          throw new Error(
+            typeof data.error === 'string'
+              ? data.error
+              : 'This mentor invitation link is invalid, expired, or has already been used.',
+          );
+        }
+        if (mountedRef.current && !controller.signal.aborted && !cancelled) {
+          setInvitation({
+            applicationRef: String(data.applicationRef ?? ''),
+            applicantName: String(data.applicantName ?? ''),
+            maskedEmail: String(data.maskedEmail ?? ''),
+            expiresAt: String(data.expiresAt ?? ''),
+          });
+        }
+      })
+      .catch((e) => {
+        if (!cancelled && mountedRef.current) {
+          setValidationError(messageOf(e));
+        }
+      })
+      .finally(() => {
+        window.clearTimeout(timeoutId);
+        if (!cancelled && mountedRef.current) setValidating(false);
+      });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [token]);
+
+  async function completeNewAccount(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (submittingRef.current || busy) return;
+    if (password.length < 12 || password.length > 256) {
+      setError('Password must be between 12 and 256 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    if (!terms) {
+      setError('Accept the mentor registration terms and privacy notice.');
+      return;
+    }
+    submittingRef.current = true;
+    setBusy(true);
+    setError('');
+    setAccountExistsLinkRequired(false);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
+    try {
+      const res = await fetch('/api/auth/mentor/invitations/complete', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', 'X-DevCraft-Request': '1' },
+        body: JSON.stringify({
+          token,
+          mode: 'register',
+          password,
+          confirmPassword,
+          terms: true,
+        }),
+      }).catch((err: unknown) => {
+        if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+          throw new Error('Request timed out. Please try again.');
+        }
+        throw err;
+      });
+      const data = (await readJsonSafely(res, controller.signal)) as { error?: string; code?: string };
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        if (data.code === 'ACCOUNT_EXISTS_LINK_REQUIRED') {
+          setAccountExistsLinkRequired(true);
+        }
+        throw new Error(data.error || 'Could not complete mentor registration.');
+      }
+      setCompletedMode('register');
+    } catch (err) {
+      if (mountedRef.current) setError(messageOf(err));
+    } finally {
+      window.clearTimeout(timeoutId);
+      submittingRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
+  async function adoptLinkedSession(expectedSubject: string): Promise<boolean> {
+    setLinkAdoptionError('');
+    await restore();
+    if (!mountedRef.current) return false;
+    const adoptedUser = getStoredUser();
+    if (!authenticated() || !adoptedUser.subject) {
+      setLinkAdoptionError(
+        'Your Mentor role was linked to your account, but this session could not be refreshed automatically. Refresh your session or sign in again to access your Mentor workspace.',
+      );
+      return false;
+    }
+    if (adoptedUser.subject !== expectedSubject) {
+      setLinkAdoptionError(
+        'Your Mentor role was linked, but the active browser session belongs to a different account. Sign in with the linked account to continue.',
+      );
+      return false;
+    }
+    if (!userHasRole(adoptedUser, 'mentor')) {
+      setLinkAdoptionError(
+        'Your Mentor role was linked, but your current browser session has not yet adopted the Mentor role. Refresh your session or sign in again.',
+      );
+      return false;
+    }
+    setCompletedMode('link');
+    return true;
+  }
+
+  async function linkExistingAccount() {
+    if (submittingRef.current || busy) return;
+    if (linkedSubject) {
+      submittingRef.current = true;
+      setBusy(true);
+      try {
+        await adoptLinkedSession(linkedSubject);
+      } finally {
+        submittingRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+      return;
+    }
+    const targetSubject = user.subject;
+    if (!targetSubject) {
+      setError('Sign in to your existing DevCraft Student account to link your Mentor role.');
+      return;
+    }
+    submittingRef.current = true;
+    setBusy(true);
+    setError('');
+    setLinkAdoptionError('');
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => {
+      controller.abort();
+    }, ADMIN_DECISION_TIMEOUT_MS);
+    try {
+      await api('mentor/invitations/complete', { token, mode: 'link' }, controller.signal);
+      if (!mountedRef.current) return;
+      setLinkedSubject(targetSubject);
+      await adoptLinkedSession(targetSubject);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof ApiError) {
+        setError(messageOf(err));
+      } else {
+        setError(
+          `${messageOf(err)} Refresh the page or check your account before retrying to avoid repeating a completed link.`,
+        );
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      submittingRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
+  const loginRedirectUrl = `/login?redirect=${encodeURIComponent('/mentor/register')}`;
+
+  return (
+    <AuthLayout
+      mode="signup"
+      title={completedMode ? 'Mentor registration complete' : 'Complete mentor registration'}
+      subtitle={
+        completedMode === 'link'
+          ? 'Your Mentor role has been added while preserving your existing Student account.'
+          : completedMode === 'register'
+            ? 'Your Mentor account is active and ready to sign in.'
+            : 'Use your approved invitation to activate your DevCraft Mentor access.'
+      }
+    >
+      {validating || sessionRestoring ? (
+        <p role="status" className="text-sm text-muted">Validating mentor invitation…</p>
+      ) : validationError || !invitation ? (
+        <div className="space-y-4">
+          <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {validationError || 'This mentor invitation link is invalid or expired.'}
+          </p>
+          <Link to="/login" className="block text-sm font-semibold text-brand hover:underline">
+            Return to login
+          </Link>
+        </div>
+      ) : completedMode ? (
+        <div className="space-y-4">
+          <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
+            {completedMode === 'link'
+              ? 'Your existing Student account now includes the Mentor role.'
+              : 'Your Mentor account has been created. Sign in to access your Mentor workspace.'}
+          </p>
+          {completedMode === 'link' ? (
+            <button
+              type="button"
+              onClick={() => navigate('/mentor', { replace: true })}
+              className={button + ' w-full'}
+            >
+              Continue to mentor workspace
+            </button>
+          ) : (
+            <Link to="/login" className={button + ' block w-full text-center'}>
+              Continue to login
+            </Link>
+          )}
+        </div>
+      ) : linkedSubject ? (
+        <div className="space-y-4">
+          <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            {linkAdoptionError || 'Your Mentor role was linked, but your browser session needs to be refreshed.'}
+          </p>
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void linkExistingAccount()}
+              className={button + ' w-full'}
+            >
+              {busy ? 'Refreshing session…' : 'Refresh session'}
+            </button>
+            <Link
+              to={`/login?redirect=${encodeURIComponent('/mentor')}`}
+              className="rounded-xl border border-line bg-white px-4 py-3 text-center text-sm font-semibold text-ink hover:bg-subtle"
+            >
+              Sign in again
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="rounded-xl border border-line bg-canvas/50 p-4 text-sm space-y-1">
+            <p className="font-semibold text-ink">{invitation.applicantName}</p>
+            <p className="text-muted">Approved email: {invitation.maskedEmail}</p>
+            <p className="font-mono text-xs text-muted">Reference: {invitation.applicationRef}</p>
+          </div>
+
+          {isSignedIn ? (
+            <div className="space-y-3 rounded-xl border border-brand/20 bg-brand/5 p-4 text-sm">
+              <p className="font-semibold text-ink">Signed in as {user.email}</p>
+              <p className="text-muted">
+                Link the Mentor role to your existing Student account without creating a duplicate account or losing your learning progress.
+              </p>
+              {error && <p role="alert" className="text-red-700">{error}</p>}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void linkExistingAccount()}
+                className={button + ' w-full'}
+              >
+                {busy ? 'Linking Mentor role…' : 'Link Mentor role to my existing account'}
+              </button>
+            </div>
+          ) : (
+            <>
+              <form onSubmit={completeNewAccount} className="space-y-4">
+                <label className="block text-sm font-medium text-ink">
+                  Password
+                  <div className="relative mt-1">
+                    <input
+                      className="w-full rounded-xl border border-line bg-white py-3 pl-4 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-brand"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={12}
+                      maxLength={256}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Create a password (min 12 chars)"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                    >
+                      {showPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </label>
+                <label className="block text-sm font-medium text-ink">
+                  Confirm password
+                  <div className="relative mt-1">
+                    <input
+                      className="w-full rounded-xl border border-line bg-white py-3 pl-4 pr-10 text-sm focus:outline-none focus:ring-2 focus:ring-brand"
+                      type={showConfirmPassword ? 'text' : 'password'}
+                      required
+                      minLength={12}
+                      maxLength={256}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Confirm your password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowConfirmPassword((prev) => !prev)}
+                      aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-muted hover:text-ink"
+                    >
+                      {showConfirmPassword ? <EyeOffIcon className="h-4 w-4" /> : <EyeIcon className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </label>
+                <label className="flex items-start gap-2 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    required
+                    checked={terms}
+                    onChange={(e) => setTerms(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>I accept the DevCraft mentor terms of service and privacy notice.</span>
+                </label>
+                {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+                {accountExistsLinkRequired && (
+                  <Link
+                    to={loginRedirectUrl}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      setPendingInvitationToken(token);
+                      navigate(loginRedirectUrl);
+                    }}
+                    className="block rounded-xl border border-brand px-4 py-2.5 text-center text-sm font-semibold text-brand hover:bg-brand/5"
+                  >
+                    Sign in to existing Student account to link Mentor role
+                  </Link>
+                )}
+                <button className={button + ' w-full'} disabled={busy}>
+                  {busy ? 'Completing registration…' : 'Complete mentor registration'}
+                </button>
+              </form>
+
+              <div className="border-t border-line pt-4 text-center text-xs text-muted">
+                Already have a DevCraft Student account?{' '}
+                <Link
+                  to={loginRedirectUrl}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    setPendingInvitationToken(token);
+                    navigate(loginRedirectUrl);
+                  }}
+                  className="font-semibold text-brand hover:underline"
+                >
+                  Sign in to link your account
+                </Link>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </AuthLayout>
+  );
+}
+
+export function MentorVerify() {
+  return (
+    <AuthLayout
+      mode="login"
+      title="Mentor activation link replaced"
+      subtitle="Mentor activation now uses a private invitation link."
+    >
+      <div className="space-y-4 text-sm text-ink">
+        <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
+          This older Mentor activation link is no longer valid. If your application was approved, ask an administrator to resend your invitation email.
+        </p>
+        <p className="text-muted">The replacement email contains a single-use link to complete registration or link your existing Student account.</p>
+        <Link to="/login" className={button + ' block w-full text-center'}>Return to login</Link>
+      </div>
+    </AuthLayout>
+  );
 }
 function Workspace({ children, title }: { children: ReactNode; title: string }) {
   const navigate = useNavigate();
@@ -143,7 +690,9 @@ function Workspace({ children, title }: { children: ReactNode; title: string }) 
   return <main className="min-h-screen bg-canvas p-4 text-ink sm:p-8"><div className="mx-auto max-w-5xl"><header className="mb-8 flex items-center justify-between gap-4"><h1 className="text-2xl font-bold">{title}</h1><button className={button} onClick={() => void logout().then(() => navigate('/login')).catch(e => setError(messageOf(e)))}>Sign out</button></header>{error && <p role="alert">{error}</p>}{children}</div></main>;
 }
 export function MentorHome() {
+  const navigate = useNavigate();
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
+  const hasStudentRole = userHasRole(user, 'student');
   return <Workspace title="Mentor account">
     <section className="rounded-2xl border border-line bg-white p-6 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -159,10 +708,67 @@ export function MentorHome() {
       <p className="text-sm text-muted">
         Direct handoff to Mentor Hub is temporarily unavailable while mentorship service identity and profile ownership verification are being completed.
       </p>
+      {hasStudentRole && (
+        <button
+          type="button"
+          onClick={() => navigate('/dashboard')}
+          className={button + ' mt-2'}
+        >
+          Go to Student Dashboard
+        </button>
+      )}
     </section>
   </Workspace>;
 }
-type Application = { _id: string; fullName: string; email: string; application: { status: string; firstName: string; lastName: string; professionalTitle: string; organization: string; qualifications: string; experience: number; expertise: string[]; biography: string; portfolio: string; submittedAt: string; reviewedAt?: string; reviewer?: string; rejectionReason?: string; delivery?: string } };
+type Application = {
+  _id: string;
+  applicationRef?: string;
+  fullName: string;
+  email: string;
+  contactNumber?: string;
+  reviewNotes?: string;
+  invitation?: {
+    status: string;
+    expiresAt?: string;
+    sentAt?: string | null;
+    usedAt?: string | null;
+    revokedAt?: string | null;
+    deliveryAttempts?: number;
+    lastDeliveryError?: string | null;
+  };
+  application: {
+    status: string;
+    firstName: string;
+    lastName: string;
+    professionalTitle: string;
+    organization: string;
+    qualifications: string;
+    experience: number;
+    expertise: string[];
+    biography: string;
+    motivation?: string;
+    portfolio?: string;
+    portfolioLinks?: string[];
+    cvFileName?: string;
+    cvSize?: number;
+    submittedAt: string;
+    reviewedAt?: string;
+    reviewer?: string;
+    rejectionReason?: string;
+    delivery?: string;
+  };
+};
+type ManagedAccount = {
+  subject: string;
+  email: string;
+  fullName: string;
+  username: string | null;
+  roles: UserRole[];
+  roleVersion?: number;
+  suspended: boolean;
+  suspendedReason: string | null;
+  emailVerified: boolean;
+};
 type ApplicantNotice = { text: string; persistent: boolean };
 type UncertainDecision = { label: string; email: string; attemptedDecision: 'approved' | 'rejected'; message: string; refreshing?: boolean };
 function withSetItem(prev: Set<string>, id: string, add: boolean): Set<string> {
@@ -173,19 +779,30 @@ function withSetItem(prev: Set<string>, id: string, add: boolean): Set<string> {
 }
 export function MentorAdmin() {
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
-  const [status, setStatus] = useState('pending'), [search, setSearch] = useState(''), [query, setQuery] = useState(''), [page, setPage] = useState(0);
+  const [adminTab, setAdminTab] = useState<'applications' | 'accounts'>('applications');
+  const [status, setStatus] = useState('pending'), [invitationStatus, setInvitationStatus] = useState(''), [search, setSearch] = useState(''), [query, setQuery] = useState(''), [page, setPage] = useState(0);
   const [items, setItems] = useState<Application[]>([]), [total, setTotal] = useState(0), [selectedId, setSelectedId] = useState<string | null>(null);
   const [draftReasons, setDraftReasons] = useState<Record<string, string>>({});
+  const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
+  const [accounts, setAccounts] = useState<ManagedAccount[]>([]);
+  const [accountSearch, setAccountSearch] = useState('');
+  const [accountBusyId, setAccountBusyId] = useState<string | null>(null);
+  const [accountNotice, setAccountNotice] = useState('');
+  const [accountError, setAccountError] = useState('');
   const [listError, setListError] = useState(''), [actionError, setActionError] = useState(''), [notices, setNotices] = useState<Record<string, ApplicantNotice>>({}), [listLoading, setListLoading] = useState(false), [version, setVersion] = useState(0);
   const [decidingIds, setDecidingIds] = useState<Set<string>>(() => new Set());
   const [resendingIds, setResendingIds] = useState<Set<string>>(() => new Set());
   const [downloadingIds, setDownloadingIds] = useState<Set<string>>(() => new Set());
+  const [reviewingIds, setReviewingIds] = useState<Set<string>>(() => new Set());
+  const [revokingIds, setRevokingIds] = useState<Set<string>>(() => new Set());
   const [uncertainDecisions, setUncertainDecisions] = useState<Record<string, UncertainDecision>>({});
   const subjectEpochRef = useRef(0);
   const listRequestIdRef = useRef(0);
   const decidingRef = useRef<Set<string>>(new Set());
   const resendingRef = useRef<Set<string>>(new Set());
   const downloadingRef = useRef<Set<string>>(new Set());
+  const reviewMutationRef = useRef<Set<string>>(new Set());
+  const revokeMutationRef = useRef<Set<string>>(new Set());
   const activeControllersRef = useRef<Set<AbortController>>(new Set());
 
   const selected = items.find(item => item._id === selectedId) ?? null;
@@ -234,6 +851,8 @@ export function MentorAdmin() {
     const deciding = decidingRef.current;
     const resending = resendingRef.current;
     const downloading = downloadingRef.current;
+    const reviewing = reviewMutationRef.current;
+    const revoking = revokeMutationRef.current;
     return () => {
       subjectEpochRef.current += 1;
       listRequestIdRef.current += 1;
@@ -242,6 +861,8 @@ export function MentorAdmin() {
       deciding.clear();
       resending.clear();
       downloading.clear();
+      reviewing.clear();
+      revoking.clear();
     };
   }, []);
 
@@ -253,6 +874,8 @@ export function MentorAdmin() {
     decidingRef.current.clear();
     resendingRef.current.clear();
     downloadingRef.current.clear();
+    reviewMutationRef.current.clear();
+    revokeMutationRef.current.clear();
     setItems([]);
     setTotal(0);
     setSelectedId(null);
@@ -264,6 +887,8 @@ export function MentorAdmin() {
     setDecidingIds(new Set());
     setResendingIds(new Set());
     setDownloadingIds(new Set());
+    setReviewingIds(new Set());
+    setRevokingIds(new Set());
     setUncertainDecisions({});
   }, [user.subject]);
 
@@ -274,7 +899,7 @@ export function MentorAdmin() {
     const controller = new AbortController();
     setListLoading(true);
     setListError('');
-    void api(`admin/mentors?status=${status}&search=${encodeURIComponent(query)}&page=${page}`, undefined, controller.signal)
+    void api(`admin/mentors?status=${status}&invitationStatus=${encodeURIComponent(invitationStatus)}&search=${encodeURIComponent(query)}&page=${page}`, undefined, controller.signal)
       .then(data => {
         if (epoch !== subjectEpochRef.current || requestId !== listRequestIdRef.current) return;
         setItems(data.applications as Application[]);
@@ -292,7 +917,23 @@ export function MentorAdmin() {
     return () => {
       controller.abort();
     };
-  }, [user.subject, status, query, page, version]);
+  }, [user.subject, status, invitationStatus, query, page, version]);
+
+  useEffect(() => {
+    if (!user.subject || adminTab !== 'accounts') return;
+    let cancelled = false;
+    setAccountError('');
+    void api(`admin/accounts?search=${encodeURIComponent(accountSearch)}&page=0`)
+      .then(data => {
+        if (!cancelled) setAccounts(Array.isArray(data.accounts) ? (data.accounts as ManagedAccount[]) : []);
+      })
+      .catch(e => {
+        if (!cancelled) setAccountError(messageOf(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user.subject, adminTab, accountSearch, version]);
 
   function applyDecisionOutcome(targetId: string, label: string, value: 'approved' | 'rejected', delivery?: unknown) {
     if (value === 'approved') {
@@ -580,16 +1221,150 @@ export function MentorAdmin() {
     }
   }
 
+  async function markUnderReview() {
+    const target = selected;
+    if (!target) return;
+    const targetId = target._id;
+    if (reviewMutationRef.current.has(targetId) || isSelectedMutating) return;
+    const note = (draftNotes[targetId] ?? target.reviewNotes ?? '').trim();
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), ADMIN_DECISION_TIMEOUT_MS);
+    reviewMutationRef.current.add(targetId);
+    activeControllersRef.current.add(controller);
+    setReviewingIds(prev => withSetItem(prev, targetId, true));
+    setActionError('');
+    try {
+      await api(`admin/mentors/${encodeURIComponent(targetId)}/start-review`, { note }, controller.signal);
+      setApplicantNotice(targetId, `Marked ${applicantLabel(target)} as under review.`, false);
+      setVersion(v => v + 1);
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        setActionError(`Could not update review status for ${applicantLabel(target)}: ${messageOf(e)}`);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      activeControllersRef.current.delete(controller);
+      reviewMutationRef.current.delete(targetId);
+      setReviewingIds(prev => withSetItem(prev, targetId, false));
+    }
+  }
+
+  async function revokeInvitation() {
+    const target = selected;
+    if (!target) return;
+    const targetId = target._id;
+    if (revokeMutationRef.current.has(targetId) || isSelectedMutating) return;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), ADMIN_DECISION_TIMEOUT_MS);
+    revokeMutationRef.current.add(targetId);
+    activeControllersRef.current.add(controller);
+    setRevokingIds(prev => withSetItem(prev, targetId, true));
+    setActionError('');
+    try {
+      await api(`admin/mentors/${encodeURIComponent(targetId)}/revoke-invitation`, {}, controller.signal);
+      setApplicantNotice(targetId, `Revoked active invitation for ${applicantLabel(target)}.`, false);
+      setVersion(v => v + 1);
+    } catch (e) {
+      if (!controller.signal.aborted) {
+        setActionError(`Could not revoke invitation for ${applicantLabel(target)}: ${messageOf(e)}`);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      activeControllersRef.current.delete(controller);
+      revokeMutationRef.current.delete(targetId);
+      setRevokingIds(prev => withSetItem(prev, targetId, false));
+    }
+  }
+
+  async function toggleAccountSuspension(acc: ManagedAccount) {
+    setAccountBusyId(acc.subject);
+    setAccountError('');
+    setAccountNotice('');
+    try {
+      await api(`admin/accounts/${encodeURIComponent(acc.subject)}/suspend`, {
+        suspended: !acc.suspended,
+        ...(acc.suspended ? {} : { reason: 'Suspended by administrator' }),
+      });
+      setAccountNotice(`${acc.suspended ? 'Unsuspended' : 'Suspended'} ${acc.email}.`);
+      setVersion(v => v + 1);
+    } catch (e) {
+      setAccountError(messageOf(e));
+    } finally {
+      setAccountBusyId(null);
+    }
+  }
+
+  async function toggleAccountRole(acc: ManagedAccount, role: UserRole) {
+    const action = acc.roles.includes(role) ? 'revoke' : 'grant';
+    setAccountBusyId(acc.subject);
+    setAccountError('');
+    setAccountNotice('');
+    try {
+      await api(`admin/accounts/${encodeURIComponent(acc.subject)}/roles`, {
+        role,
+        action,
+        ...(acc.roleVersion !== undefined ? { expectedRoleVersion: acc.roleVersion } : {}),
+      });
+      setAccountNotice(`Updated roles for ${acc.email}.`);
+      setVersion(v => v + 1);
+    } catch (e) {
+      setAccountError(messageOf(e));
+      if (e instanceof ApiError && e.status === 409) {
+        setVersion(v => v + 1);
+      }
+    } finally {
+      setAccountBusyId(null);
+    }
+  }
+
   const isSelectedDeciding = selected ? decidingIds.has(selected._id) : false;
   const isSelectedResending = selected ? resendingIds.has(selected._id) : false;
   const isSelectedDownloading = selected ? downloadingIds.has(selected._id) : false;
   const isSelectedUncertain = selected ? selected._id in uncertainDecisions : false;
-  const isSelectedMutating = isSelectedDeciding || isSelectedResending;
+  const isSelectedReviewing = selected ? reviewingIds.has(selected._id) : false;
+  const isSelectedRevoking = selected ? revokingIds.has(selected._id) : false;
+  const isSelectedMutating = isSelectedDeciding || isSelectedResending || isSelectedReviewing || isSelectedRevoking;
 
   return <Workspace title="Mentor application review">
+    <div className="mb-6 flex gap-2 border-b border-line pb-3">
+      <button type="button" onClick={() => setAdminTab('applications')} className={`rounded-xl px-4 py-2 text-sm font-semibold ${adminTab === 'applications' ? 'bg-brand text-white' : 'border border-line bg-white text-ink'}`}>Mentor Applications</button>
+      <button type="button" onClick={() => setAdminTab('accounts')} className={`rounded-xl px-4 py-2 text-sm font-semibold ${adminTab === 'accounts' ? 'bg-brand text-white' : 'border border-line bg-white text-ink'}`}>Account Lifecycle</button>
+    </div>
+
+    {adminTab === 'accounts' ? (
+      <section aria-label="Account lifecycle" className="space-y-4">
+        <div className="flex flex-wrap gap-3">
+          <label className="flex-1 text-sm font-medium">Search accounts<input className={input} value={accountSearch} onChange={e => setAccountSearch(e.target.value)} placeholder="Search by name, email, or username" /></label>
+        </div>
+        {accountError && <p role="alert" className="text-sm text-red-700">{accountError}</p>}
+        {accountNotice && <p role="status" className="text-sm text-emerald-700">{accountNotice}</p>}
+        <div className="space-y-3">
+          {accounts.map(acc => (
+            <div key={acc.subject} className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-line bg-white p-4">
+              <div>
+                <p className="font-semibold text-ink">{acc.fullName} {acc.username ? <span className="font-mono text-xs text-muted">@{acc.username}</span> : null}</p>
+                <p className="text-sm text-muted">{acc.email}</p>
+                <p className="mt-1 text-xs">Roles: <span className="font-mono">{acc.roles.join(', ') || 'none'}</span> • Status: <span className={acc.suspended ? 'text-red-700 font-semibold' : 'text-emerald-700 font-semibold'}>{acc.suspended ? 'suspended' : 'active'}</span></p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={accountBusyId === acc.subject} onClick={() => void toggleAccountSuspension(acc)} className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink hover:bg-canvas disabled:opacity-50">{acc.suspended ? 'Unsuspend' : 'Suspend'}</button>
+                <button type="button" disabled={accountBusyId === acc.subject} onClick={() => void toggleAccountRole(acc, 'student')} className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink hover:bg-canvas disabled:opacity-50">{acc.roles.includes('student') ? 'Remove student' : 'Add student'}</button>
+                <button type="button" disabled={accountBusyId === acc.subject} onClick={() => void toggleAccountRole(acc, 'admin')} className="rounded-lg border border-line px-3 py-1.5 text-xs font-semibold text-ink hover:bg-canvas disabled:opacity-50">{acc.roles.includes('admin') ? 'Remove admin' : 'Add admin'}</button>
+                {acc.roles.includes('mentor') && (
+                  <button type="button" disabled={accountBusyId === acc.subject} onClick={() => void toggleAccountRole(acc, 'mentor')} className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">Revoke mentor</button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    ) : (
+    <>
     <form className="mb-6 flex flex-wrap gap-3" onSubmit={e => { e.preventDefault(); clearTransientNotices(); setPage(0); setQuery(search); setSelectedId(null); setVersion(v => v + 1); }}>
       <label className="flex-1">Search applicants<input className={input} value={search} onChange={e => setSearch(e.target.value)} maxLength={120} /></label>
-      <label>Status<select className={input} value={status} onChange={e => { setListError(''); clearTransientNotices(); setStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['pending', 'approved', 'rejected', 'active'].map(s => <option key={s}>{s}</option>)}</select></label><button className={button}>Search</button>
+      <label>Status<select className={input} value={status} onChange={e => { setListError(''); clearTransientNotices(); setStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['pending', 'under_review', 'approved', 'rejected'].map(s => <option key={s}>{s}</option>)}</select></label>
+      <label>Invitation<select className={input} value={invitationStatus} onChange={e => { setListError(''); clearTransientNotices(); setInvitationStatus(e.target.value); setPage(0); setSelectedId(null); }}><option value="">All</option>{['not_created', 'pending_delivery', 'sent', 'delivery_failed', 'used', 'expired', 'revoked'].map(s => <option key={s}>{s}</option>)}</select></label>
+      <button className={button}>Search</button>
     </form>
     {listError && <p role="alert" className="mb-4 text-red-700">{listError}</p>}
     {actionError && <p role="alert" className="mb-4 text-red-700">{actionError}</p>}
@@ -598,13 +1373,35 @@ export function MentorAdmin() {
     {listLoading && <p role="status">Loading…</p>}
     <div className="grid gap-5 md:grid-cols-2"><section aria-label="Applications" className="space-y-3"><p className="text-sm text-muted">{total} applications</p>
       {!listLoading && !items.length && <p>No matching applications.</p>}
-      {items.map(item => <button key={item._id} className="block w-full rounded-xl border border-line bg-white p-4 text-left hover:border-brand" onClick={() => setSelectedId(item._id)}><strong>{item.fullName}</strong><span className="block break-all text-sm">{item.email}</span><span className="text-sm text-brand">{item.application.status}</span></button>)}
+      {items.map(item => <button key={item._id} className="block w-full rounded-xl border border-line bg-white p-4 text-left hover:border-brand" onClick={() => setSelectedId(item._id)}><strong>{item.fullName}</strong><span className="block break-all text-sm">{item.email}</span><span className="text-sm text-brand">{item.application.status}{item.invitation?.status && item.invitation.status !== 'not_created' ? ` • inv: ${item.invitation.status}` : ''}</span></button>)}
       <div className="flex gap-3"><button disabled={!page || listLoading} onClick={() => { setListError(''); clearTransientNotices(); setPage(page - 1); }}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 25 >= total || listLoading} onClick={() => { setListError(''); clearTransientNotices(); setPage(page + 1); }}>Next</button></div>
     </section>{selected && <section aria-label="Applicant details" className="space-y-4 rounded-xl border border-line bg-white p-5"><h2 className="text-xl font-semibold">{selected.fullName}</h2>
-      <dl className="space-y-3 break-words">{Object.entries(selected.application).filter(([k]) => ['professionalTitle', 'organization', 'qualifications', 'experience', 'expertise', 'biography', 'portfolio', 'status', 'submittedAt', 'reviewedAt', 'reviewer', 'rejectionReason', 'delivery'].includes(k)).map(([k,v]) => <div key={k}><dt className="text-xs font-semibold text-muted">{k.replace(/([A-Z])/g, ' $1')}</dt><dd className="whitespace-pre-wrap">{Array.isArray(v) ? v.join(', ') : String(v)}</dd></div>)}</dl>
+      {selected.applicationRef && <p className="font-mono text-xs text-muted">Reference: {selected.applicationRef}</p>}
+      <dl className="space-y-3 break-words">{Object.entries(selected.application).filter(([k]) => ['professionalTitle', 'organization', 'qualifications', 'experience', 'expertise', 'biography', 'motivation', 'portfolio', 'portfolioLinks', 'cvFileName', 'status', 'submittedAt', 'reviewedAt', 'reviewer', 'rejectionReason', 'delivery'].includes(k)).map(([k,v]) => <div key={k}><dt className="text-xs font-semibold text-muted">{k.replace(/([A-Z])/g, ' $1')}</dt><dd className="whitespace-pre-wrap">{Array.isArray(v) ? v.join(', ') : String(v)}</dd></div>)}</dl>
+      {selected.invitation && (
+        <div className="rounded-xl border border-line bg-canvas/50 p-3 text-xs space-y-1">
+          <p className="font-semibold text-ink">Invitation status: <span className="font-mono">{selected.invitation.status}</span></p>
+          {selected.invitation.expiresAt && <p className="text-muted">Expires: {new Date(selected.invitation.expiresAt).toLocaleString()}</p>}
+          {selected.invitation.lastDeliveryError && <p className="text-red-700">Last delivery error: {selected.invitation.lastDeliveryError}</p>}
+        </div>
+      )}
       <button className="text-brand disabled:opacity-50" disabled={isSelectedDownloading} onClick={() => void download()}>{isSelectedDownloading ? 'Downloading CV…' : 'Download CV securely'}</button>
-      {selected.application.status === 'pending' && <div className="space-y-3"><label className="block">Rejection reason<textarea className={input} value={currentReason} onChange={e => { const value = e.target.value; setDraftReasons(prev => ({ ...prev, [selected._id]: value })); }} maxLength={2000} /></label><div className="flex gap-3"><button className={button} disabled={isSelectedMutating || isSelectedUncertain} onClick={() => void decision('approved')}>{isSelectedDeciding ? 'Saving decision…' : 'Approve application'}</button><button className="rounded-xl border border-red-300 p-3 text-red-700 disabled:opacity-50" disabled={isSelectedMutating || isSelectedUncertain || !currentReason.trim()} onClick={() => void decision('rejected')}>{isSelectedDeciding ? 'Saving decision…' : 'Reject application'}</button></div></div>}
-      {selected.application.status === 'approved' && <button className={button} disabled={isSelectedMutating} onClick={() => void resend()}>{isSelectedResending ? 'Resending verification email…' : 'Resend verification email'}</button>}
+      {(selected.application.status === 'pending' || selected.application.status === 'under_review') && <div className="space-y-3">
+        <label className="block text-sm">Internal review / interview notes<textarea className={input} value={draftNotes[selected._id] ?? selected.reviewNotes ?? ''} onChange={e => { const value = e.target.value; setDraftNotes(prev => ({ ...prev, [selected._id]: value })); }} maxLength={2000} /></label>
+        <button type="button" className="rounded-xl border border-line px-3 py-2 text-xs font-semibold text-ink hover:bg-canvas disabled:opacity-50" disabled={isSelectedMutating} onClick={() => void markUnderReview()}>{selected.application.status === 'under_review' ? 'Save review note' : 'Mark under review'}</button>
+        <label className="block">Rejection reason<textarea className={input} value={currentReason} onChange={e => { const value = e.target.value; setDraftReasons(prev => ({ ...prev, [selected._id]: value })); }} maxLength={2000} /></label>
+        <div className="flex gap-3"><button className={button} disabled={isSelectedMutating || isSelectedUncertain} onClick={() => void decision('approved')}>{isSelectedDeciding ? 'Saving decision…' : 'Approve application'}</button><button className="rounded-xl border border-red-300 p-3 text-red-700 disabled:opacity-50" disabled={isSelectedMutating || isSelectedUncertain || !currentReason.trim()} onClick={() => void decision('rejected')}>{isSelectedDeciding ? 'Saving decision…' : 'Reject application'}</button></div>
+      </div>}
+      {selected.application.status === 'approved' && selected.invitation?.status !== 'used' && (
+        <div className="flex flex-wrap gap-3">
+          <button className={button} disabled={isSelectedMutating} onClick={() => void resend()}>{isSelectedResending ? 'Resending verification email…' : 'Resend verification email'}</button>
+          {selected.invitation && ['pending_delivery', 'sent', 'delivery_failed'].includes(selected.invitation.status) && (
+            <button type="button" className="rounded-xl border border-red-300 px-4 py-3 text-sm font-semibold text-red-700 disabled:opacity-50" disabled={isSelectedMutating} onClick={() => void revokeInvitation()}>Revoke invitation</button>
+          )}
+        </div>
+      )}
     </section>}</div>
+    </>
+    )}
   </Workspace>;
 }

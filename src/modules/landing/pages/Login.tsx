@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRightIcon,
   EyeIcon,
@@ -8,28 +8,51 @@ import {
   MailIcon,
 } from "lucide-react";
 import { AuthLayout } from "../components/AuthLayout";
-import { OAuthButtons } from "../components/OAuthButtons";
-import { establish, resolvePostAuthRedirect, safeRedirect } from "../../../utils/centralSession";
+import {
+  authErrorStatus,
+  establish,
+  resolvePostAuthRedirect,
+  safeRedirect,
+} from "../../../utils/centralSession";
 
-import { getStoredUser } from "../../../utils/auth";
+import {
+  getStoredUser,
+  primaryUserRole,
+  resolveUserRoles,
+} from "../../../utils/auth";
+
+interface LoginLocationState {
+  verifiedMessage?: string;
+  resetMessage?: string;
+  email?: string;
+}
 
 export function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const state = (location.state as LoginLocationState | null) ?? null;
   const [searchParams] = useSearchParams();
   const destination = safeRedirect(searchParams.get("redirect"));
   const redirectQuery = "?redirect=" + encodeURIComponent(destination);
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(state?.email ?? "");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
   const [error, setError] = useState("");
+  const [errorStatus, setErrorStatus] = useState<string | undefined>(undefined);
+  const statusMessage = state?.verifiedMessage || state?.resetMessage || "";
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setError("");
+    setErrorStatus(undefined);
     try {
       await establish("login", { email, password });
-      const role = getStoredUser().role;
-      navigate(resolvePostAuthRedirect(destination, role), { replace: true });
+      const roles = resolveUserRoles(getStoredUser());
+      const role = primaryUserRole(roles);
+      navigate(resolvePostAuthRedirect(destination, role, roles), { replace: true });
     } catch (err) {
+      setErrorStatus(authErrorStatus(err));
       setError(err instanceof Error ? err.message : "Request failed.");
     }
   }
@@ -39,21 +62,25 @@ export function Login() {
       title="Log in"
       subtitle="Pick up where you left off."
     >
-      <OAuthButtons mode="login" redirectTo={destination} onError={setError} />
-
-      <div className="my-6 flex items-center gap-3">
-        <div className="h-px flex-1 bg-line" />
-        <span className="text-xs font-medium text-muted">or with email</span>
-        <div className="h-px flex-1 bg-line" />
-      </div>
-
+      {statusMessage && !error && (
+        <p
+          role="status"
+          className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700"
+        >
+          {statusMessage}
+        </p>
+      )}
       {error && (
         <p
           role="alert"
           className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600"
         >
           {error}{" "}
-          <Link className="underline" to="/mentor/verify">Mentor email verification</Link>
+          {errorStatus === "unverified" && (
+            <Link className="underline" to="/verify-email" state={{ email }}>
+              Verify your email
+            </Link>
+          )}
         </p>
       )}
       <form onSubmit={handleSubmit} className="space-y-4">

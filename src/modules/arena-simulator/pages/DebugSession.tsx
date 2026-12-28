@@ -96,9 +96,14 @@ export function DebugSession() {
             Back to challenges
           </Link>
           <h2 className="mt-3 text-2xl font-extrabold tracking-tight text-ink sm:text-3xl">{challenge.title}</h2>
-          <div className="mt-3 flex gap-2">
+          <div className="mt-3 flex flex-wrap gap-2">
             <Badge tone={challenge.tech === 'React' ? 'react' : 'ok'}>{challenge.tech}</Badge>
             <DifficultyBadge difficulty={challenge.difficulty} />
+            {attempt.practiceMode && (
+              <Badge tone="warn" mono>
+                Practice Mode (0 XP)
+              </Badge>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-3 border-line lg:border-l lg:px-8" aria-live="polite">
