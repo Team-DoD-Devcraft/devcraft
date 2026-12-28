@@ -14,7 +14,7 @@ import type {
 
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_GUIDED_API_URL ||
-  'http://localhost:5002/api';
+  '/api/guided';
 
 let cachedToken: string | null = null;
 let cachedEmail: string | null = null;

@@ -46,7 +46,7 @@ export function resolveArenaBaseUrl(): string {
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_ARENA_API_URL
       ? String(import.meta.env.VITE_ARENA_API_URL).trim()
       : '';
-  return (configured || 'http://localhost:5003').replace(/\/+$/, '');
+  return (configured || '/').replace(/\/+$/, '');
 }
 
 function mapStatusToCode(status: number): ArenaApiErrorCode {
@@ -245,7 +245,7 @@ export function createArenaApiClient(config?: Pick<ApiRequestOptions, 'baseUrl' 
     arenaRequest<T>(path, { ...config, ...opts });
 
   return {
-    getAuthMe: () => call<{ subject: string; access: string[] }>('/api/auth/me'),
+    getAuthMe: () => call<{ subject: string; access: string[] }>('/api/v1/arena/auth/me'),
 
     listChallenges: (filters?: { difficulty?: Difficulty; tech?: string; limit?: number; cursor?: string }) => {
       const params = new URLSearchParams();

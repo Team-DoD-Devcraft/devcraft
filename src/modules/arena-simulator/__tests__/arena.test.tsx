@@ -113,7 +113,7 @@ function mockBackend(tokens: Record<string, string>, custom?: RequestHandler) {
     const response = custom?.({ path, url, user, auth, init });
     if (response) return response;
     switch (path) {
-      case '/api/auth/me': return Response.json({ subject: user, access: ['learner'] });
+      case '/api/v1/arena/auth/me': return Response.json({ subject: user, access: ['learner'] });
       case '/api/v1/arena/challenges': return Response.json({ items: [challenge], nextCursor: null });
       case '/api/v1/arena/challenges/counter': return Response.json(challenge);
       case '/api/v1/arena/me/progress': return Response.json(progress(user, 0));

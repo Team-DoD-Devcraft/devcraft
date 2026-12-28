@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -5,4 +6,9 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   server: { proxy: { '/api/auth': { target: process.env.CENTRAL_AUTH_URL || 'https://localhost:5006', changeOrigin: false } } },
   plugins: [react()],
+  test: {
+    env: {
+      VITE_ARENA_API_URL: process.env.VITE_ARENA_API_URL || 'http://127.0.0.1:5003',
+    },
+  },
 });

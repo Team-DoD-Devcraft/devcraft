@@ -20,15 +20,21 @@ services:
       - auth_ca
     networks:
       - gateway
+      - ingress
     read_only: true
+    user: "101:101"
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "80"
     tmpfs:
-      - /var/cache/nginx
-      - /var/run
+      - /var/cache/nginx:uid=101,gid=101,mode=0700
+      - /var/run:uid=101,gid=101,mode=0700
       - /tmp
+    mem_limit: 256m
+    cpus: 0.5
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    restart: unless-stopped
+    restart: "no"
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1/health | grep -qx ok"]
       interval: 30s
@@ -47,30 +53,31 @@ services:
     image: ${AUTH_IMAGE:-devcraft-auth:local}
     env_file:
       - ${AUTH_ENV_FILE:-./env/auth.env}
+    environment:
+      # Bound concurrent native work, including memory-intensive password hashing.
+      UV_THREADPOOL_SIZE: "1"
     secrets:
       - auth_jwt_private_key
       - auth_tls_key
       - auth_tls_cert
+      - auth_ca
     volumes:
       - auth_uploads:/var/lib/devcraft-auth/mentor-cvs
     networks:
       - gateway
       - backend
+      - auth_egress
     expose:
       - "5006"
     read_only: true
+    mem_limit: 384m
+    cpus: 1.0
     tmpfs:
       - /tmp
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "wget --no-check-certificate -q -O - https://127.0.0.1:5006/api/auth/ready | grep -q 'ready'"]
-      interval: 30s
-      timeout: 5s
-      start_period: 20s
-      retries: 5
+    restart: "no"
     logging:
       driver: json-file
       options:
@@ -93,15 +100,18 @@ services:
     networks:
       - gateway
       - backend
+      - arena_egress
     expose:
       - "5003"
     read_only: true
+    mem_limit: 512m
+    cpus: 1.0
     tmpfs:
       - /tmp
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    restart: unless-stopped
+    restart: "no"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5003/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -120,8 +130,28 @@ volumes:
 networks:
   gateway:
     internal: true
+    ipam:
+      config:
+        - subnet: ${GATEWAY_SUBNET:-10.203.1.0/24}
+  ingress:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+    ipam:
+      config:
+        - subnet: ${INGRESS_SUBNET:-10.203.2.0/24}
   backend:
     internal: true
+    ipam:
+      config:
+        - subnet: ${BACKEND_SUBNET:-10.203.3.0/24}
+  auth_egress:
+    ipam:
+      config:
+        - subnet: ${AUTH_EGRESS_SUBNET:-10.203.4.0/24}
+  arena_egress:
+    ipam:
+      config:
+        - subnet: ${ARENA_EGRESS_SUBNET:-10.203.5.0/24}
 
 secrets:
   auth_jwt_private_key:

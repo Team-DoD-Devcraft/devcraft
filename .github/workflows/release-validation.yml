@@ -1,0 +1,54 @@
+name: Release controls
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release-controls:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Validate Windows PowerShell scripts
+        shell: powershell
+        run: |
+          foreach ($file in Get-ChildItem deployment/scripts/*.ps1) {
+            $errors = $null
+            $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$null,[ref]$errors)
+            if ($errors.Count) { throw "$($file.Name) failed Windows PowerShell parsing." }
+          }
+          .\deployment\scripts\test-server-management.ps1
+          .\deployment\scripts\test-releases.ps1
+      - name: Check the public release schema
+        shell: pwsh
+        run: |
+          if (Test-Path deployment/approved-release.json) {
+            $json = Get-Content deployment/approved-release.json -Raw
+            if (!(Test-Json -Json $json -SchemaFile deployment/release.schema.json)) { throw 'Release schema validation failed.' }
+          }
+      - name: Validate proposed production set
+        shell: powershell
+        run: |
+          . .\deployment\scripts\server-management.common.ps1
+          . .\deployment\scripts\release.common.ps1
+          . .\deployment\scripts\release-operation.ps1
+          $path = 'deployment/approved-release.json'
+          $priorExists = git ls-tree --name-only HEAD^1 -- $path
+          if (!(Test-Path $path)) {
+            if ($priorExists) { throw 'Removal of the production manifest requires a maintenance change.' }
+            return
+          }
+          $proposal = Get-Content $path -Raw | ConvertFrom-Json
+          Assert-Manifest $proposal
+          if ($priorExists) {
+            $old = ((git show "HEAD^1:$path") -join [Environment]::NewLine) | ConvertFrom-Json
+            if ($proposal.release -ceq $old.release -and !(Test-SameManifest $old $proposal)) { throw 'Release identifier reused.' }
+            if ($proposal.runtimeImageId -cne $old.runtimeImageId -or $proposal.components.worker.image -cne $old.components.worker.image -or $proposal.components.worker.sha -cne $old.components.worker.sha) { throw 'Evaluator maintenance and recertification approval required.' }
+          }
