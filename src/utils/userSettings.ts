@@ -256,16 +256,34 @@ export function subscribeUserSettings(
   };
 }
 
-export function countLocalWorkspaceDrafts(email?: string): number {
+function getWorkspaceDraftPrefixes(email?: string, subject?: string): string[] {
+  const stored = getStoredUser();
+  const resolvedSubject = (subject ?? stored.subject ?? '').trim().toLowerCase();
+  const resolvedEmail = (email ?? stored.email ?? '').trim().toLowerCase();
+  const prefixes = new Set<string>();
+
+  if (resolvedSubject) {
+    prefixes.add(`devcraft_workspace_${resolvedSubject}_`);
+  }
+  if (resolvedEmail) {
+    prefixes.add(`devcraft_workspace_${resolvedEmail}_`);
+  }
+  if (prefixes.size === 0) {
+    prefixes.add('devcraft_workspace_guest_');
+  }
+
+  return Array.from(prefixes);
+}
+
+export function countLocalWorkspaceDrafts(email?: string, subject?: string): number {
   if (typeof window === 'undefined') return 0;
-  const userEmail = (email ?? getStoredUser().email ?? '').trim().toLowerCase();
-  const prefix = `devcraft_workspace_${userEmail}_`;
+  const prefixes = getWorkspaceDraftPrefixes(email, subject);
 
   let count = 0;
   try {
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
-      if (key && key.startsWith(prefix)) {
+      if (key && prefixes.some((prefix) => key.startsWith(prefix))) {
         count += 1;
       }
     }
@@ -275,16 +293,15 @@ export function countLocalWorkspaceDrafts(email?: string): number {
   return count;
 }
 
-export function clearLocalWorkspaceDrafts(email?: string): number {
+export function clearLocalWorkspaceDrafts(email?: string, subject?: string): number {
   if (typeof window === 'undefined') return 0;
-  const userEmail = (email ?? getStoredUser().email ?? '').trim().toLowerCase();
-  const prefix = `devcraft_workspace_${userEmail}_`;
+  const prefixes = getWorkspaceDraftPrefixes(email, subject);
   const toRemove: string[] = [];
 
   try {
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
-      if (key && key.startsWith(prefix)) {
+      if (key && prefixes.some((prefix) => key.startsWith(prefix))) {
         toRemove.push(key);
       }
     }

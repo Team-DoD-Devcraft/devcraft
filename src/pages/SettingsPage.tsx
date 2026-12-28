@@ -27,7 +27,15 @@ import {
   fetchGuidedPreferences,
   saveGuidedPreferences,
 } from '../modules/guided/services/guidedApi';
-import { getStoredUser, saveStoredUser, subscribeStoredUser, type DevCraftUser } from '../utils/auth';
+import {
+  getStoredUser,
+  primaryUserRole,
+  resolveUserRoles,
+  saveStoredUser,
+  subscribeStoredUser,
+  type DevCraftUser,
+  type UserRole,
+} from '../utils/auth';
 import { logout, roleHome } from '../utils/centralSession';
 import {
   clearLocalWorkspaceDrafts,
@@ -84,11 +92,15 @@ const NAV_TABS: Array<{
 
 const DAILY_GOALS: DailyGoalMinutes[] = [15, 30, 45, 60, 90];
 
-const ROLE_BADGE_STYLES: Record<string, string> = {
+const ROLE_BADGE_STYLES: Record<UserRole, string> = {
   admin: 'bg-violet text-violet-600 border-violet-600/20',
   mentor: 'bg-success-soft text-success border-success/20',
   student: 'bg-brand-tint text-brand border-brand/20',
 };
+
+function formatRoleLabel(role: UserRole): string {
+  return role.charAt(0).toUpperCase() + role.slice(1);
+}
 
 function isValidTab(value: string | null): value is SettingsTab {
   return (
@@ -185,7 +197,7 @@ export function SettingsPage() {
     const unsubUser = subscribeStoredUser(() => {
       const next = getStoredUser();
       setUser(next);
-      setDraftCount(countLocalWorkspaceDrafts(next.email));
+      setDraftCount(countLocalWorkspaceDrafts(next.email, next.subject));
     });
     const unsubSettings = subscribeUserSettings((next) => {
       setSettings(next);
@@ -204,7 +216,7 @@ export function SettingsPage() {
     setFullName(user.fullName);
     setTitle(user.title ?? '');
     setSkillsInput((user.skills ?? []).join(', '));
-    setDraftCount(countLocalWorkspaceDrafts(user.email));
+    setDraftCount(countLocalWorkspaceDrafts(user.email, user.subject));
   }, [user.subject, user.email]);
 
   // Hydrate saved preferences from MongoDB (Guided Workspace backend :5002)
@@ -382,7 +394,7 @@ export function SettingsPage() {
   };
 
   const handleClearDrafts = () => {
-    const removed = clearLocalWorkspaceDrafts(user.email);
+    const removed = clearLocalWorkspaceDrafts(user.email, user.subject);
     setDraftCount(0);
     setConfirmClearDrafts(false);
     toast.success(
@@ -392,12 +404,18 @@ export function SettingsPage() {
     );
   };
 
+  const resolvedRoles = useMemo(() => resolveUserRoles(user), [user]);
+  const displayRoles: UserRole[] = resolvedRoles.length > 0 ? resolvedRoles : ['student'];
+  const primaryRole: UserRole = primaryUserRole(displayRoles) ?? 'student';
+  const homePath = roleHome(primaryRole);
+
   const handleExportSettings = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
       account: {
         email: user.email || undefined,
-        role: user.role || 'student',
+        role: primaryRole,
+        roles: displayRoles,
         fullName: user.fullName || undefined,
       },
       settings,
@@ -429,9 +447,6 @@ export function SettingsPage() {
     }
   };
 
-  const roleLabel = user.role ? user.role.charAt(0).toUpperCase() + user.role.slice(1) : 'Student';
-  const roleBadgeClass = ROLE_BADGE_STYLES[user.role ?? 'student'] ?? ROLE_BADGE_STYLES.student;
-  const homePath = roleHome(user.role);
   const avatarInitials = useMemo(
     () => user.initials.trim() || initialsFromName(user.fullName, user.email),
     [user.initials, user.fullName, user.email],
@@ -536,11 +551,14 @@ export function SettingsPage() {
                       <h2 className="text-lg font-bold text-ink truncate">
                         {user.fullName || user.email || 'DevCraft Learner'}
                       </h2>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${roleBadgeClass}`}
-                      >
-                        {roleLabel}
-                      </span>
+                      {displayRoles.map((role) => (
+                        <span
+                          key={role}
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${ROLE_BADGE_STYLES[role]}`}
+                        >
+                          {formatRoleLabel(role)}
+                        </span>
+                      ))}
                     </div>
                     <p className="mt-0.5 text-sm text-muted truncate">
                       {user.email || 'Signed in via Central Auth'}
@@ -1025,11 +1043,16 @@ export function SettingsPage() {
                     <p className="mt-1 text-sm font-semibold text-ink truncate">
                       {user.email || 'Active session'}
                     </p>
-                    <span
-                      className={`mt-2 inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${roleBadgeClass}`}
-                    >
-                      {roleLabel} access
-                    </span>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {displayRoles.map((role) => (
+                        <span
+                          key={role}
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${ROLE_BADGE_STYLES[role]}`}
+                        >
+                          {formatRoleLabel(role)} access
+                        </span>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="rounded-xl border border-line bg-canvas p-4 flex flex-col justify-between gap-3">

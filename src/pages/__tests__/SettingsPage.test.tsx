@@ -216,4 +216,31 @@ describe('SettingsPage', () => {
     renderSettings();
     await waitFor(() => expect(screen.getByText('Saved locally (backend offline)')).toBeTruthy());
   });
+
+  it('renders all role badges and admin role home for multi-role accounts', () => {
+    saveStoredUser({
+      subject: 'user-123',
+      firstName: 'Inusha',
+      fullName: 'Inusha Gunasekara',
+      initials: 'IG',
+      email: 'inusha@devcraft.test',
+      username: 'inusha',
+      roles: ['student', 'mentor', 'admin'],
+    });
+
+    renderSettings();
+
+    expect(screen.getByText('Student')).toBeTruthy();
+    expect(screen.getByText('Mentor')).toBeTruthy();
+    expect(screen.getByText('Admin')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /security & data/i }));
+
+    expect(screen.getByText('Student access')).toBeTruthy();
+    expect(screen.getByText('Mentor access')).toBeTruthy();
+    expect(screen.getByText('Admin access')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /role home/i }).getAttribute('href')).toBe(
+      '/admin/central-auth/mentors',
+    );
+  });
 });
