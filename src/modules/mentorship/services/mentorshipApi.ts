@@ -45,6 +45,7 @@ export type Session = {
   discountApplied: number;
   meetingLink?: string;
   exactStartTime?: string;
+  cancellationReason?: string;
 };
 
 export type WalletSummary = {
@@ -364,9 +365,15 @@ export function getMentorAvailability(mentorId: string, date: string) {
   );
 }
 
-export function cancelSession(sessionId: string) {
+export function cancelSession(
+  sessionId: string,
+  cancelledBy?: 'student' | 'mentor' | 'expired',
+) {
+  const qs = cancelledBy
+    ? `?${new URLSearchParams({ cancelledBy }).toString()}`
+    : '';
   return request<{ message: string; session: Session }>(
-    `/sessions/${encodeURIComponent(sessionId)}/cancel`,
+    `/sessions/${encodeURIComponent(sessionId)}/cancel${qs}`,
     { dedupe: false },
   );
 }

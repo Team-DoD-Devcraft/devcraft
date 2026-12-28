@@ -194,9 +194,18 @@ export function MentorSessions() {
 
   async function handleCancel(sessionId: string) {
     try {
-      await cancelSession(sessionId);
+      const res = await cancelSession(sessionId, 'mentor');
       setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, status: 'Cancelled' } : s)),
+        prev.map((s) =>
+          s.id === sessionId
+            ? {
+                ...s,
+                status: 'Cancelled',
+                cancellationReason:
+                  res.session.cancellationReason ?? 'Cancelled by mentor',
+              }
+            : s,
+        ),
       );
       toast.success('Session cancelled.');
     } catch (err) {
@@ -286,7 +295,8 @@ export function MentorSessions() {
                         {session.studentName || 'DevCraft Student'}
                       </button>
                     </div>
-                    {(session.meetingLink || session.exactStartTime) && (
+                    {session.status === 'Upcoming' &&
+                      (session.meetingLink || session.exactStartTime) && (
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         {session.exactStartTime && (
                           <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">
@@ -323,6 +333,12 @@ export function MentorSessions() {
                   >
                     {session.status === 'Upcoming' ? 'Confirmed' : session.status}
                   </span>
+
+                  {session.status === 'Cancelled' && (
+                    <span className="text-xs font-medium text-red-600">
+                      {session.cancellationReason || 'Cancelled'}
+                    </span>
+                  )}
 
                   <button
                     type="button"

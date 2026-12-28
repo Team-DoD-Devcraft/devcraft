@@ -32,7 +32,7 @@ export function MySessions() {
     setCancellingId(sessionId);
     setError('');
     try {
-      const data = await cancelSession(sessionId);
+      const data = await cancelSession(sessionId, 'student');
       setSessions((prev) =>
         prev
           .map((item) => (item.id === sessionId ? data.session : item))
@@ -150,13 +150,20 @@ export function MySessions() {
                     )}
                   </div>
 
-                  <span
-                    className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${
-                      statusStyles[session.status]
-                    }`}
-                  >
-                    {session.status}
-                  </span>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-medium ${
+                        statusStyles[session.status]
+                      }`}
+                    >
+                      {session.status}
+                    </span>
+                    {session.status === 'Cancelled' && (
+                      <span className="text-[11px] font-medium text-red-600">
+                        {session.cancellationReason || 'Cancelled'}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <dl className="mt-5 grid grid-cols-2 gap-4 border-t border-line pt-4 text-sm">
