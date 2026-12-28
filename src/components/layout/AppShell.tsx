@@ -3,19 +3,31 @@ import { Outlet, useLocation } from 'react-router-dom';
 import { Sidebar } from './Sidebar';
 import { TopBar } from './TopBar';
 import { NetworkBackground } from '../effects/NetworkBackground';
-
-const COLLAPSE_KEY = 'devcraft-sidebar-collapsed';
+import { SIDEBAR_CHANGED_EVENT, SIDEBAR_COLLAPSE_KEY } from '../../utils/userSettings';
 
 export function AppShell() {
   const [collapsed, setCollapsed] = useState(() => {
-    return typeof window !== 'undefined' && window.localStorage.getItem(COLLAPSE_KEY) === '1';
+    return typeof window !== 'undefined' && window.localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1';
   });
   const [mobileOpen, setMobileOpen] = useState(false);
   const { pathname } = useLocation();
 
   useEffect(() => {
-    window.localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0');
+    window.localStorage.setItem(SIDEBAR_COLLAPSE_KEY, collapsed ? '1' : '0');
   }, [collapsed]);
+
+  useEffect(() => {
+    const handleSidebarPref = (event: Event) => {
+      const next = (event as CustomEvent<boolean>).detail;
+      if (typeof next === 'boolean') {
+        setCollapsed(next);
+      } else {
+        setCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === '1');
+      }
+    };
+    window.addEventListener(SIDEBAR_CHANGED_EVENT, handleSidebarPref);
+    return () => window.removeEventListener(SIDEBAR_CHANGED_EVENT, handleSidebarPref);
+  }, []);
 
   useEffect(() => {
     setMobileOpen(false);

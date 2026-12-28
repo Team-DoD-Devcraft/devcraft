@@ -1,4 +1,5 @@
 import { getStoredUser } from '../../../utils/auth';
+import type { UserSettings } from '../../../utils/userSettings';
 import { memeRepository } from '../data/memeRepository';
 import { guidedProjectsList, type GuidedProjectItem } from '../data/projectsData';
 import type {
@@ -413,5 +414,37 @@ export function reactToMeme(
       body: JSON.stringify({ reaction, ...context }),
     },
     () => ({ recorded: true })
+  );
+}
+
+export interface RemoteUserProfilePreferences {
+  displayName?: string;
+  title?: string;
+  skills?: string[];
+}
+
+export interface RemoteUserPreferencesDTO extends UserSettings {
+  profile?: RemoteUserProfilePreferences;
+  updatedAt?: string | null;
+}
+
+export function fetchGuidedPreferences(): Promise<RemoteUserPreferencesDTO | null> {
+  return requestWithFallback<RemoteUserPreferencesDTO | null>(
+    '/guided/preferences',
+    { method: 'GET' },
+    () => null
+  );
+}
+
+export function saveGuidedPreferences(
+  payload: Partial<UserSettings> & { profile?: RemoteUserProfilePreferences }
+): Promise<RemoteUserPreferencesDTO | null> {
+  return requestWithFallback<RemoteUserPreferencesDTO | null>(
+    '/guided/preferences',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    () => null
   );
 }

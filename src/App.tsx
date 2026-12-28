@@ -24,6 +24,7 @@ import { ScrollToTop } from './components/layout/ScrollToTop';
 // Placeholder view for modules being developed by team members
 import { ComingSoon } from './pages/ComingSoon';
 import { LaunchpadDashboard } from './pages/LaunchpadDashboard';
+import { SettingsPage } from './pages/SettingsPage';
 
 // Feature 01: Guided Coding Workspace
 import { GuidedCatalogPage, WorkspacePage } from './modules/guided';
@@ -105,7 +106,8 @@ export function AppRoutes() {
             <Route path="/community/*" element={<CommunityRoutes />} />
 
             {/* Utility Pages */}
-            <Route path="/settings" element={<ComingSoon />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/app/settings" element={<Navigate to="/settings" replace />} />
             <Route path="/help" element={<ComingSoon />} />
 
             {/* Fallback */}
