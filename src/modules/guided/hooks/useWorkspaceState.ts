@@ -24,8 +24,11 @@ import {
 import { getStoredUser } from '../../../utils/auth';
 
 export function useWorkspaceState(projectId = 'mern-task-manager') {
-  const userEmailKey = useMemo(() => getStoredUser().email.toLowerCase(), []);
-  const storagePrefix = `devcraft_workspace_${userEmailKey}_`;
+  const userStorageKey = useMemo(() => {
+    const stored = getStoredUser();
+    return (stored.subject || stored.email || 'guest').trim().toLowerCase() || 'guest';
+  }, []);
+  const storagePrefix = `devcraft_workspace_${userStorageKey}_`;
   const [remoteProject, setRemoteProject] = useState<GuidedProject | null>(null);
 
   // 1. Find project (prefer backend steps once loaded, fallback to local catalog)

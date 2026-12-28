@@ -99,8 +99,9 @@ export const GuidedCatalogPage: React.FC = () => {
 
           if (!row) {
             try {
+              const userKey = (user.subject || user.email || 'guest').trim().toLowerCase() || 'guest';
               const localRaw = localStorage.getItem(
-                `devcraft_workspace_${user.email.toLowerCase()}_${proj.id}_completed`
+                `devcraft_workspace_${userKey}_${proj.id}_completed`
               );
               if (localRaw) {
                 const parsed = JSON.parse(localRaw) as Record<string, boolean>;

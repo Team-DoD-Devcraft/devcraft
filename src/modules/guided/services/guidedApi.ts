@@ -1,3 +1,4 @@
+import { getAccessToken, rejectAccessToken } from '../../../utils/accessToken';
 import { getStoredUser } from '../../../utils/auth';
 import { memeRepository } from '../data/memeRepository';
 import { guidedProjectsList, type GuidedProjectItem } from '../data/projectsData';
@@ -45,6 +46,8 @@ async function ensureSessionToken(): Promise<string> {
   return json.token;
 }
 
+const IS_DEV = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
+
 async function requestWithFallback<T>(
   path: string,
   options: RequestInit,
@@ -54,21 +57,36 @@ async function requestWithFallback<T>(
   try {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'X-DevCraft-Request': '1',
       ...(options.headers as Record<string, string> | undefined),
     };
 
+    let usedCentralToken: string | null = null;
     if (requiresAuth) {
-      const token = await ensureSessionToken();
-      headers.Authorization = `Bearer ${token}`;
+      usedCentralToken = getAccessToken();
+      if (usedCentralToken) {
+        headers.Authorization = `Bearer ${usedCentralToken}`;
+      } else if (IS_DEV) {
+        const token = await ensureSessionToken();
+        headers.Authorization = `Bearer ${token}`;
+      } else {
+        return fallback();
+      }
     }
 
     let res = await fetch(`${API_BASE}${path}`, { ...options, headers });
 
     if (res.status === 401 && requiresAuth) {
-      cachedToken = null;
-      const refreshedToken = await ensureSessionToken();
-      headers.Authorization = `Bearer ${refreshedToken}`;
-      res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+      if (usedCentralToken) {
+        rejectAccessToken(usedCentralToken);
+        return fallback();
+      }
+      if (IS_DEV) {
+        cachedToken = null;
+        const refreshedToken = await ensureSessionToken();
+        headers.Authorization = `Bearer ${refreshedToken}`;
+        res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+      }
     }
 
     if (!res.ok) {
