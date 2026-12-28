@@ -74,28 +74,28 @@ export function AppRoutes() {
               <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
               <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
               <Route path="/mentorship/*" element={<MentorshipRoutes />} />
-            </Route>
 
-            {/* Feature 01: Guided Coding Workspace */}
-            <Route
-              path="/guided"
-              element={
-                <GuidedErrorBoundary>
-                  <GuidedCatalogPage />
-                </GuidedErrorBoundary>
-              }
-            />
-            <Route
-              path="/guided/:projectId/workspace"
-              element={
-                <GuidedErrorBoundary>
-                  <WorkspacePage />
-                </GuidedErrorBoundary>
-              }
-            />
-            <Route path="/guided/*" element={<Navigate to="/guided" replace />} />
-            <Route path="/workspace" element={<Navigate to="/guided/mern-task-manager/workspace" replace />} />
-            <Route path="/guided-workspace" element={<Navigate to="/guided" replace />} />
+              {/* Feature 01: Guided Coding Workspace */}
+              <Route
+                path="/guided"
+                element={
+                  <GuidedErrorBoundary>
+                    <GuidedCatalogPage />
+                  </GuidedErrorBoundary>
+                }
+              />
+              <Route
+                path="/guided/:projectId/workspace"
+                element={
+                  <GuidedErrorBoundary>
+                    <WorkspacePage />
+                  </GuidedErrorBoundary>
+                }
+              />
+              <Route path="/guided/*" element={<Navigate to="/guided" replace />} />
+              <Route path="/workspace" element={<Navigate to="/guided/mern-task-manager/workspace" replace />} />
+              <Route path="/guided-workspace" element={<Navigate to="/guided" replace />} />
+            </Route>
 
             {/* Module 01: Theory Dojo */}
             <Route path="/theory-dojo/*" element={<TheoryDojoRoutes />} />
