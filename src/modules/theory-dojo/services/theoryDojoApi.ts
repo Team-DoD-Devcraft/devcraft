@@ -17,7 +17,7 @@ import type {
 
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_THEORY_DOJO_API_URL ||
-  'http://localhost:5001/api';
+  '/api/theory-dojo';
 
 const IS_DEV = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
 

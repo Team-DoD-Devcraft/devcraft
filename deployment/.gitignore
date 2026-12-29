@@ -1,0 +1,6 @@
+.env
+.state/
+env/*.env
+env/server-management.env
+secrets/*
+!secrets/.gitkeep

@@ -1,5 +1,5 @@
 # Stage 1: Build the React Single Page Application
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 WORKDIR /app
 
 # Copy dependency files
@@ -11,7 +11,11 @@ COPY . .
 
 # Pass Railway build-time environment variable to Vite
 ARG VITE_API_URL
+ARG VITE_ARENA_API_URL=/
+ARG VITE_THEORY_DOJO_API_URL=/api/theory-dojo
 ENV VITE_API_URL=$VITE_API_URL
+ENV VITE_ARENA_API_URL=$VITE_ARENA_API_URL
+ENV VITE_THEORY_DOJO_API_URL=$VITE_THEORY_DOJO_API_URL
 
 # Build production bundle to /app/dist
 RUN npm run build

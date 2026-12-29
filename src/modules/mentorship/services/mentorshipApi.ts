@@ -1,9 +1,6 @@
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL ||
-  (typeof window !== 'undefined' &&
-  window.location.hostname.endsWith('.up.railway.app')
-    ? 'https://mentorship-backend-production-b1af54b9.up.railway.app/api'
-    : 'http://localhost:5000/api');
+  '/api/mentorship';
 
 export type Mentor = {
   id: string;
