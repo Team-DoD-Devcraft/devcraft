@@ -19,12 +19,25 @@ function Assert-Throws([scriptblock]$Action, [string]$Description) {
     New-Item -ItemType Directory $directory | Out-Null
     try {
         $script:ManagementEnv = Join-Path $directory 'management.env'
-        @('START_TIMEOUT_SECONDS=7', 'GATEWAY_PORT=9090', 'EVALUATOR_ADAPTER_MAC=00155DAABBCC') | Set-Content $script:ManagementEnv
+        @('START_TIMEOUT_SECONDS=7', 'EVALUATOR_ADAPTER_MAC=00155DAABBCC') | Set-Content $script:ManagementEnv
         $config = Get-ManagementConfiguration
         Assert-Equal $config.StartTimeoutSeconds '7' 'underscore runtime timeout overrides default'
-        Assert-Equal $config.GatewayPort '9090' 'underscore runtime port overrides default'
         Assert-Equal $config.EvaluatorAdapterMac '00155DAABBCC' 'underscore adapter MAC is mapped'
         Assert-Equal $config.EvaluatorWorkerIp '' 'no built-in deployment IP fallback'
+    } finally { Remove-Item -LiteralPath $directory -Recurse -Force }
+}
+
+& {
+    . $common
+    $directory = Join-Path ([IO.Path]::GetTempPath()) ('devcraft-compose-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $directory | Out-Null
+    try {
+        $script:LocalDotEnv = Join-Path $directory '.env'
+        'SECRETS_DIR=./machine-secrets' | Set-Content $script:LocalDotEnv
+        Assert-Equal (Get-SecretPath 'auth-ca.pem') (Join-Path $script:DeploymentDirectory 'machine-secrets\auth-ca.pem') 'secret probes use active Compose SECRETS_DIR'
+        function Get-DockerPath { 'fixture-docker' }
+        function Invoke-BoundedCommand { @{ ExitCode = 0; Output = '{"services":{"gateway":{"ports":[{"published":9123,"target":80}]}}}' } }
+        Assert-Equal (Get-ComposeGatewayPort) '9123' 'gateway probe port comes from Compose configuration'
     } finally { Remove-Item -LiteralPath $directory -Recurse -Force }
 }
 
@@ -61,7 +74,7 @@ function Assert-Throws([scriptblock]$Action, [string]$Description) {
 
 & {
     . $common
-    function Get-ManagementConfiguration { @{ EvaluatorVmName = 'TestVM'; GatewayPort = '8080' } }
+    function Get-ManagementConfiguration { @{ EvaluatorVmName = 'TestVM' } }
     function Get-VM { [pscustomobject]@{ State = $script:testVmState } }
     function Test-DockerEngine { $false }
     function Get-TailscaleStatus { return $script:testTs }
@@ -120,6 +133,7 @@ function Assert-Throws([scriptblock]$Action, [string]$Description) {
     function Test-WorkerHealth { $true }
     function Test-WorkerAuthenticated { $true }
     function Test-ApplicationReadiness { $true }
+    function Get-ComposeGatewayPort { '8080' }
     function Test-WorkerFromCompose { $true }
     function Test-ManagedFunnel { $true }
     Assert-Equal (Get-DevCraftStatus).State 'RUNNING' 'all authenticated readiness checks and managed Funnel are RUNNING'

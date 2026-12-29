@@ -49,6 +49,13 @@ jobs:
           Assert-Manifest $proposal
           if ($priorExists) {
             $old = ((git show "HEAD^1:$path") -join [Environment]::NewLine) | ConvertFrom-Json
-            if ($proposal.release -ceq $old.release -and !(Test-SameManifest $old $proposal)) { throw 'Release identifier reused.' }
+            $history = @(git log --format=%H HEAD^1 -- $path)
+            if ($LASTEXITCODE -ne 0) { throw 'Could not inspect prior approved manifests.' }
+            foreach ($commit in $history) {
+              $historicalJson = git show "$commit`:$path"
+              if ($LASTEXITCODE -ne 0) { continue }
+              $historical = ($historicalJson -join [Environment]::NewLine) | ConvertFrom-Json
+              if ($proposal.release -ceq $historical.release -and !(Test-SameManifest $historical $proposal)) { throw 'Release identifier reused.' }
+            }
             if ($proposal.runtimeImageId -cne $old.runtimeImageId -or $proposal.components.worker.image -cne $old.components.worker.image -or $proposal.components.worker.sha -cne $old.components.worker.sha) { throw 'Evaluator maintenance and recertification approval required.' }
           }

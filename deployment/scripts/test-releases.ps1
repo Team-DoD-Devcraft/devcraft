@@ -129,7 +129,8 @@ try {
     function Enable-Funnel { $script:public = $true }
     function Get-PublicOrigin { 'https://release-test.invalid' }
     function Get-AuthSigningIdentity { 'fixture-key' }
-    function Get-ManagementConfiguration { @{GatewayPort='8080'} }
+    function Get-ManagementConfiguration { @{StartTimeoutSeconds='180'} }
+    function Get-ComposeGatewayPort { '8080' }
     function Confirm-InstalledImages { [pscustomobject]$actual }
     function Read-DockerValue { $id }
     function Prepare-ReleaseImages { throw 'pull failure' }

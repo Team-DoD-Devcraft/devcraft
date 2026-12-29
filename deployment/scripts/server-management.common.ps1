@@ -27,7 +27,6 @@ function Read-DotEnv([string]$Path) {
 function Get-ManagementConfiguration {
     $config = @{
         EvaluatorVmName = 'DevCraft-Evaluator'
-        GatewayPort = '8080'
         WorkerHealthPath = '/health'
         StartTimeoutSeconds = '180'
         StopTimeoutSeconds = '90'
@@ -106,10 +105,18 @@ function Get-DockerPath {
 }
 
 function Test-DockerEngine {
+    return (Get-DockerEngineState) -eq 'Ready'
+}
+
+function Get-DockerEngineState {
     try {
         $docker = Get-DockerPath
-        return (Invoke-BoundedCommand $docker @('info', '--format', '{{.ServerVersion}}')).ExitCode -eq 0
-    } catch { return $false }
+        $result = Invoke-BoundedCommand $docker @('info', '--format', '{{.ServerVersion}}')
+        if ($result.ExitCode -eq 0) { return 'Ready' }
+        if ($result.ExitCode -eq -1) { return 'Unknown' }
+        if ([string]$result.Error -match '(?i)cannot connect|is the docker daemon running|docker daemon') { return 'Offline' }
+        return 'Unknown'
+    } catch { return 'Unknown' }
 }
 
 function Invoke-ElevatedSelf([string]$ScriptPath, [string[]]$Arguments) {
@@ -172,8 +179,8 @@ function Invoke-BoundedCommand([string]$FilePath, [string[]]$Arguments, [string]
             $process.Kill()
             return @{ ExitCode = -1; Output = '' }
         }
-        # Do not surface stderr: Compose diagnostics may contain runtime values.
-        return @{ ExitCode = $process.ExitCode; Output = $output.GetAwaiter().GetResult() }
+        # Do not surface stderr to callers except for bounded classification of known engine states.
+        return @{ ExitCode = $process.ExitCode; Output = $output.GetAwaiter().GetResult(); Error = $errors.GetAwaiter().GetResult() }
     } finally { $process.Dispose() }
 }
 
@@ -188,6 +195,12 @@ function Get-DeploymentEnvFiles {
     $authPath = if ([IO.Path]::IsPathRooted($authName)) { $authName } else { Join-Path $script:DeploymentDirectory $authName }
     $arenaPath = if ([IO.Path]::IsPathRooted($arenaName)) { $arenaName } else { Join-Path $script:DeploymentDirectory $arenaName }
     return @{ Auth = $authPath; Arena = $arenaPath }
+}
+
+function Get-SecretPath([string]$Name) {
+    $secretsDir = Get-ComposeVariable 'SECRETS_DIR' './secrets'
+    $root = if ([IO.Path]::IsPathRooted($secretsDir)) { $secretsDir } else { Join-Path $script:DeploymentDirectory $secretsDir }
+    return [IO.Path]::GetFullPath((Join-Path $root $Name))
 }
 
 function Get-TailscaleStatus {
@@ -327,7 +340,7 @@ function Test-WorkerHealth([Uri]$Endpoint, [string]$CaPath, [string]$HealthPath)
 }
 
 function Test-WorkerAuthenticated([Uri]$Endpoint, [string]$CaPath) {
-    $secretPath = Join-Path $script:DeploymentDirectory 'secrets\evaluator-worker-shared-secret.txt'
+    $secretPath = Get-SecretPath 'evaluator-worker-shared-secret.txt'
     if (-not (Test-Path -LiteralPath $secretPath)) { return $false }
     $secret = (Get-Content -LiteralPath $secretPath -Raw).Trim()
     if ($secret.Length -lt 32) { return $false }
@@ -492,7 +505,23 @@ function Wait-DockerEngine([int]$TimeoutSeconds) {
 }
 
 function Pause-ForDesktop {
+    if ($script:LifecycleMutex) {
+        try { $script:LifecycleMutex.ReleaseMutex() } catch { }
+        $script:LifecycleMutex.Dispose()
+        $script:LifecycleMutex = $null
+    }
     if ($Host.Name -match 'ConsoleHost') { Read-Host 'Press Enter to close this window' | Out-Null }
+}
+
+function Get-ComposeGatewayPort {
+    $docker = Get-DockerPath
+    $result = Invoke-BoundedCommand $docker @('compose', '--project-directory', $script:DeploymentDirectory, '-f', $script:ComposeFile, 'config', '--format', 'json')
+    if ($result.ExitCode -ne 0) { throw 'Compose configuration inspection failed.' }
+    $compose = $result.Output | ConvertFrom-Json
+    $ports = @(Get-ObjectProperty (Get-ObjectProperty (Get-ObjectProperty $compose 'services') 'gateway') 'ports')
+    $published = @($ports | ForEach-Object { $value = Get-ObjectProperty $_ 'published'; if ($null -ne $value) { [int]$value } })
+    if ($published.Count -ne 1 -or $published[0] -lt 1 -or $published[0] -gt 65535) { throw 'Compose gateway must publish exactly one valid host port.' }
+    return [string]$published[0]
 }
 
 function Get-DevCraftStatus {
@@ -544,13 +573,13 @@ function Get-DevCraftStatus {
         try {
             $arenaEnv = Read-DotEnv (Get-DeploymentEnvFiles).Arena
             $worker = Assert-WorkerMatchesVm (Get-Value $config 'EvaluatorVmName') $arenaEnv
-            $caPath = Join-Path $script:DeploymentDirectory 'secrets\auth-ca.pem'
+            $caPath = Get-SecretPath 'auth-ca.pem'
             $workerReady = (Test-WorkerHealth $worker.Endpoint $caPath (Get-Value $config 'WorkerHealthPath')) -and (Test-WorkerAuthenticated $worker.Endpoint $caPath)
             $rows.Add(@{ Label = 'Evaluator worker'; Detail = $(if ($workerReady) { 'Static endpoint verified; TLS and HMAC ready' } else { 'TLS health or authentication unavailable' }) })
         } catch { $rows.Add(@{ Label = 'Evaluator worker'; Detail = $_.Exception.Message }) }
     } else { $rows.Add(@{ Label = 'Evaluator worker'; Detail = 'Offline (VM not running)' }) }
     if ($engine -and @($health | Where-Object { $_ -ne 'healthy' }).Count -eq 0) {
-        $applicationReady = Test-ApplicationReadiness (Get-Value $config 'GatewayPort')
+        $applicationReady = Test-ApplicationReadiness (Get-ComposeGatewayPort)
         $containerProbe = Test-WorkerFromCompose
     }
     $rows.Add(@{ Label = 'Application readiness'; Detail = $(if ($applicationReady) { 'Ready' } else { 'Offline/not ready' }) })

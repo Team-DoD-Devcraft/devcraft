@@ -5,7 +5,7 @@ $config = Get-ManagementConfiguration
 $vmName = Get-Value $config 'EvaluatorVmName' 'DevCraft-Evaluator'
 try {
     $vm = Get-VM -Name $vmName -ErrorAction Stop
-    Set-VM -Name $vmName -AutomaticStartAction Nothing
+    Set-VM -Name $vmName -AutomaticStartAction Nothing -ErrorAction Stop
     Write-Result 'Hyper-V auto-start' 'GREEN' "$vmName set to manual start"
 } catch {
     Write-Result 'Hyper-V auto-start' 'RED' $_.Exception.Message

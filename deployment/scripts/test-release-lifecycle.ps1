@@ -30,12 +30,14 @@ function Stop-VM { param($Name,[switch]$Confirm) $script:vmState='Off'; Trace 'v
 function Assert-WorkerMatchesVm { @{Endpoint=[uri]'https://fixture.invalid/evaluate'} }
 function Test-TcpPort { $true }
 function Test-DockerEngine { $true }
+function Get-DockerEngineState { 'Ready' }
 function Get-DockerPath { 'fixture' }
 function Test-WorkerHealth { $true }
 function Test-WorkerAuthenticated { $true }
 function Ensure-Tailscale {}
 function Get-PublicOrigin { 'https://fixture.invalid' }
 function Test-ApplicationReadiness { Trace 'application-ready'; $true }
+function Get-ComposeGatewayPort { '8080' }
 function Test-WorkerFromCompose { Trace 'worker-authenticated'; $true }
 function Test-ComposeHealthy { $true }
 function Get-DevCraftStatus { @{State='STOPPED'; Rows=@()} }

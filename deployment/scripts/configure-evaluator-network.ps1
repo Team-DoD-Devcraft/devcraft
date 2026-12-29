@@ -5,6 +5,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'server-management.common.ps1')
 
 $config = Get-ManagementConfiguration
@@ -42,10 +43,11 @@ function Test-CidrOverlap([hashtable]$Left, [hashtable]$Right) {
     return $Left.Start -le $Right.End -and $Right.Start -le $Left.End
 }
 
-function Get-UsedNetworkCidrs {
+function Get-UsedNetworkCidrs([string]$EvaluatorInterfaceAlias, [string]$EvaluatorCidr) {
     $used = @()
     foreach ($route in @(Get-NetRoute -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
         if ([string]$route.DestinationPrefix -notmatch '^\d+\.\d+\.\d+\.\d+/\d+$') { continue }
+        if ([string]$route.DestinationPrefix -eq $EvaluatorCidr -and [string]$route.InterfaceAlias -ieq $EvaluatorInterfaceAlias -and [string]$route.NextHop -eq '0.0.0.0') { continue }
         $routePrefix = [int]($route.DestinationPrefix -split '/', 2)[1]
         # Default/VPN catch-all routes do not reserve a subnet; the internal
         # switch's connected /24 will be more specific and take precedence.
@@ -56,7 +58,7 @@ function Get-UsedNetworkCidrs {
         $docker = Get-DockerPath
         $names = @(& $docker network ls --format '{{.Name}}' 2>$null)
         foreach ($name in $names) {
-            $rows = @(& $docker network inspect $name --format '{{range .IPAM.Config}}{{.Subnet}}{{"`n"}}{{end}}' 2>$null)
+            $rows = @(& $docker network inspect $name --format '{{range .IPAM.Config}}{{.Subnet}}{{printf "\n"}}{{end}}' 2>$null)
             foreach ($row in $rows) { if ($row -match '^\d+\.\d+\.\d+\.\d+/\d+$') { $used += $row.Trim() } }
         }
     } catch { }
@@ -74,7 +76,7 @@ function Set-DotEnvValue([string]$Path, [string]$Name, [string]$Value) {
         }
     }
     if (-not $found) { $lines += "$Name=$Value" }
-    Set-Content -LiteralPath $Path -Value $lines -Encoding UTF8
+    Set-Content -LiteralPath $Path -Value $lines -Encoding UTF8 -ErrorAction Stop
 }
 
 function Get-GuestNetplan([string]$MacAddress) {
@@ -85,10 +87,10 @@ cat >/etc/netplan/60-devcraft-evaluator-internal.yaml <<'EOF'
 network:
   version: 2
   ethernets:
-    devcraft-internal:
+    dc-evaluator:
       match:
         macaddress: $MacAddress
-      set-name: devcraft-internal
+      set-name: dc-evaluator
       dhcp4: false
       addresses:
         - $workerIp/24
@@ -106,16 +108,17 @@ ufw reload
 
 try {
     $bounds = Get-CidrBounds $networkCidr
-    $used = @(Get-UsedNetworkCidrs)
+    if (-not (Test-PrivateIpv4 $hostIp) -or -not (Test-PrivateIpv4 $workerIp)) { throw 'Evaluator host and worker addresses must be private IPv4 addresses.' }
+    if ($networkPrefix -ne 24) { throw 'EvaluatorNetworkCidr must use a /24 for the generated Ubuntu netplan.' }
+    if ($hostIp -eq $workerIp) { throw 'Evaluator host and worker addresses must be distinct.' }
+    foreach ($address in @($hostIp, $workerIp)) {
+        $addressValue = Convert-IPv4ToUInt32 $address
+        if ($addressValue -le $bounds.Start -or $addressValue -ge $bounds.End) { throw "$address is a network or broadcast address in $networkCidr." }
+    }
+    $used = @(Get-UsedNetworkCidrs "vEthernet ($switchName)" $networkCidr)
     $conflicts = @($used | Where-Object { Test-CidrOverlap $bounds (Get-CidrBounds $_) })
     if ($conflicts.Count -gt 0) {
         throw "Configured evaluator network $networkCidr overlaps: $($conflicts -join ', '). Choose a new unused private /24 before applying."
-    }
-    if (-not (Test-PrivateIpv4 $hostIp) -or -not (Test-PrivateIpv4 $workerIp)) { throw 'Evaluator host and worker addresses must be private IPv4 addresses.' }
-    if ($networkPrefix -ne 24) { throw 'EvaluatorNetworkCidr must use a /24 for the generated Ubuntu netplan.' }
-    foreach ($address in @($hostIp, $workerIp)) {
-        $addressValue = Convert-IPv4ToUInt32 $address
-        if ($addressValue -lt $bounds.Start -or $addressValue -gt $bounds.End) { throw "$address is outside $networkCidr." }
     }
     if ($ApplyHost) {
         $elevationArgs = @('-ApplyHost')
@@ -130,7 +133,7 @@ try {
         $hostAddress = Get-NetIPAddress -InterfaceAlias $hostAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue |
             Where-Object { $_.IPAddress -eq $hostIp }
         if (-not $hostAddress) {
-            New-NetIPAddress -InterfaceAlias $hostAlias -IPAddress $hostIp -PrefixLength 24 -AddressFamily IPv4 | Out-Null
+            New-NetIPAddress -InterfaceAlias $hostAlias -IPAddress $hostIp -PrefixLength 24 -AddressFamily IPv4 -ErrorAction Stop | Out-Null
         }
         $vmAdapter = Get-VMNetworkAdapter -VMName $vmName -Name $adapterName -ErrorAction SilentlyContinue
         if (-not $vmAdapter) {

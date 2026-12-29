@@ -11,10 +11,12 @@ try {
     catch { $failed += 'Tailscale daemon could not initialize for persistent Funnel cleanup.' }
     try { Disable-Funnel; Write-Result 'Tailscale Funnel' 'GREEN' 'Disabled' } catch { $failed += "Funnel: $($_.Exception.Message)"; Write-Result 'Tailscale Funnel' 'RED' $_.Exception.Message }
     try {
-        if (Test-DockerEngine) {
+        $engineState = Get-DockerEngineState
+        if ($engineState -eq 'Ready') {
             Invoke-Docker @('compose', '--project-directory', $script:DeploymentDirectory, '-f', $script:ComposeFile, 'stop', '--timeout', '30', 'gateway', 'arena', 'auth')
             Write-Result 'DevCraft services' 'GREEN' 'Stopped; images, volumes and networks preserved'
-        } else { Write-Result 'DevCraft services' 'YELLOW' 'Docker unavailable; no running engine detected' }
+        } elseif ($engineState -eq 'Offline') { Write-Result 'DevCraft services' 'YELLOW' 'Docker unavailable; no running engine detected' }
+        else { throw 'Docker engine inspection failed or timed out; shutdown cannot be verified.' }
     } catch { $failed += "Compose: $($_.Exception.Message)"; Write-Result 'DevCraft services' 'RED' $_.Exception.Message }
     try {
         $vmName = Get-Value $config 'EvaluatorVmName' 'DevCraft-Evaluator'
@@ -30,7 +32,7 @@ try {
     } catch { $failed += "Evaluator VM: $($_.Exception.Message)"; Write-Result 'Evaluator VM' 'RED' $_.Exception.Message }
     # Docker Desktop can host unrelated workloads, including containers without
     # a devcraft prefix. Only stop Desktop after a successful empty-engine query.
-    if ((Get-Value $config 'StopDockerDesktopWhenIdle' 'false').ToLowerInvariant() -eq 'true' -and (Test-DockerEngine)) {
+    if ((Get-Value $config 'StopDockerDesktopWhenIdle' 'false').ToLowerInvariant() -eq 'true' -and (Get-DockerEngineState) -eq 'Ready') {
         $docker = Get-DockerPath
         $query = Invoke-BoundedCommand $docker @('ps', '-q')
         if ($query.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($query.Output)) {

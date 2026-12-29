@@ -158,12 +158,12 @@ function Assert-ReleaseHealthy {
     $config = Get-ManagementConfiguration
     $timeout = [int]$config.StartTimeoutSeconds
     Wait-Until { Test-ComposeHealthy $script:services } $timeout 'Compose service health'
-    Wait-Until { Test-ApplicationReadiness $config.GatewayPort } $timeout 'gateway, Auth and Arena readiness'
+    Wait-Until { Test-ApplicationReadiness (Get-ComposeGatewayPort) } $timeout 'gateway, Auth and Arena readiness'
     Wait-Until { Test-WorkerFromCompose } $timeout 'authenticated evaluator TLS connectivity'
 }
 
 function Get-AuthSigningIdentity {
-    $port = (Get-ManagementConfiguration).GatewayPort
+    $port = Get-ComposeGatewayPort
     foreach ($route in @('/api/auth/me','/api/v1/arena/auth/me')) {
         try { $null = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$port$route" -TimeoutSec 10 }
         catch [Net.WebException] {
@@ -206,7 +206,7 @@ function Invoke-ReleaseTransaction($State,$Target,[bool]$Public,[string]$Startup
     if (!$changed.Count -and $State.current.release -ceq $Target.release) {
         if ($StartupOrigin) {
             if ((Get-PublicOrigin) -cne $StartupOrigin) { throw 'Tailscale origin changed during Start.' }
-            Enable-Funnel (Get-ManagementConfiguration).GatewayPort
+            Enable-Funnel (Get-ComposeGatewayPort)
         }
         if ($State.staged) { $State.staged = $null; Save-ReleaseState $State }
         return
@@ -230,7 +230,7 @@ function Invoke-ReleaseTransaction($State,$Target,[bool]$Public,[string]$Startup
         Assert-ReleaseHealthy
         $Target.ids = Confirm-InstalledImages $Target
         if ((Get-AuthSigningIdentity) -cne $signer -or (Get-PublicOrigin) -cne $origin) { throw 'Auth signing identity or Tailscale origin changed.' }
-        if ($Public -or $StartupOrigin) { Enable-Funnel (Get-ManagementConfiguration).GatewayPort }
+        if ($Public -or $StartupOrigin) { Enable-Funnel (Get-ComposeGatewayPort) }
         if ($old.release -cne $Target.release) { $State.previous = $old }
         $State.current = $Target
         $State.staged = $null
@@ -246,7 +246,7 @@ function Invoke-ReleaseTransaction($State,$Target,[bool]$Public,[string]$Startup
             Assert-ReleaseHealthy
             $null = Confirm-InstalledImages $old
             if ((Get-AuthSigningIdentity) -cne $signer -or (Get-PublicOrigin) -cne $origin) { throw 'Rollback identity verification failed.' }
-            if ($Public) { Enable-Funnel (Get-ManagementConfiguration).GatewayPort }
+            if ($Public) { Enable-Funnel (Get-ComposeGatewayPort) }
             $State.staged = $null
             $State.interrupted = $false
             Save-ReleaseState $State

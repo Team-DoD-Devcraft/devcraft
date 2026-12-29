@@ -36,7 +36,7 @@ try {
     Wait-DockerEngine ([int](Get-Value $config 'StartTimeoutSeconds' '180'))
     Write-Result 'Docker Engine' 'GREEN' 'Ready'
 
-    $caPath = Join-Path $script:DeploymentDirectory 'secrets\auth-ca.pem'
+    $caPath = Get-SecretPath 'auth-ca.pem'
     Wait-Until { Test-WorkerHealth $worker.Endpoint $caPath (Get-Value $config 'WorkerHealthPath' '/health') } $timeout 'evaluator HTTPS health with trusted CA'
     Wait-Until { Test-WorkerAuthenticated $worker.Endpoint $caPath } $timeout 'authenticated evaluator worker readiness'
     $digest = Get-Value $arenaEnv 'EVALUATOR_RUNTIME_DIGEST'
@@ -64,6 +64,7 @@ try {
     $composeQuery = Invoke-BoundedCommand $docker @('compose', '--project-directory', $script:DeploymentDirectory, '-f', $script:ComposeFile, 'config', '--format', 'json')
     if ($composeQuery.ExitCode -ne 0) { throw 'Compose configuration validation failed.' }
     $composeConfig = $composeQuery.Output | ConvertFrom-Json
+    $gatewayPort = Get-ComposeGatewayPort
     foreach ($name in @('auth', 'arena', 'gateway')) {
         $definition = Get-ObjectProperty (Get-ObjectProperty $composeConfig 'services') $name
         if ((Get-ObjectProperty $definition 'restart') -ne 'no') { throw "Compose $name must retain restart: no." }
@@ -71,7 +72,7 @@ try {
     Invoke-Docker @('compose', '--project-directory', $script:DeploymentDirectory, '-f', $script:ComposeFile, 'up', '-d', '--no-build', '--pull', 'never', 'auth', 'arena', 'gateway')
     Wait-Until { Test-ComposeHealthy @('auth', 'arena', 'gateway') } ([int](Get-Value $config 'StartTimeoutSeconds' '180')) 'DevCraft Compose health'
     if ($releaseState.interrupted) { Invoke-Docker ($script:composeArgs + @('exec','-T','gateway','nginx','-s','reload')) }
-    Wait-Until { Test-ApplicationReadiness (Get-Value $config 'GatewayPort' '8080') } $timeout 'gateway, Auth and Arena readiness'
+    Wait-Until { Test-ApplicationReadiness $gatewayPort } $timeout 'gateway, Auth and Arena readiness'
     Wait-Until { Test-WorkerFromCompose } $timeout 'authenticated HTTPS worker call from the Arena container'
     Write-Result 'DevCraft services' 'GREEN' 'Gateway, Auth and Arena healthy'
     if ($releaseState.current) { $null = Confirm-InstalledImages $releaseState.current }
@@ -85,7 +86,7 @@ try {
         Invoke-ReleaseTransaction $releaseState $releaseState.staged $false $origin
     } else {
         if ((Get-PublicOrigin) -ne $origin) { throw 'Tailscale origin changed during startup; retry.' }
-        Enable-Funnel (Get-Value $config 'GatewayPort' '8080')
+        Enable-Funnel $gatewayPort
     }
     Write-Result 'Tailscale Funnel' 'GREEN' 'Enabled after all checks passed'
     Set-LifecycleState 'RUNNING'

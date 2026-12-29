@@ -46,7 +46,7 @@ export function resolveArenaBaseUrl(): string {
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_ARENA_API_URL
       ? String(import.meta.env.VITE_ARENA_API_URL).trim()
       : '';
-  return (configured || '/').replace(/\/+$/, '');
+  return (configured || 'http://localhost:5003').replace(/\/+$/, '');
 }
 
 function mapStatusToCode(status: number): ArenaApiErrorCode {

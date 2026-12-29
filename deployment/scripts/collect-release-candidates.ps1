@@ -11,8 +11,12 @@ function Invoke-GitHubCli([string[]]$Arguments) {
 # Author releases in a clean, current central clone. Never mix leftover receipts with new ones.
 $approved = Get-ApprovedRelease
 $head = git -C $script:WorkspaceDirectory rev-parse HEAD
+$headStatus = $LASTEXITCODE
 $upstream = git -C $script:WorkspaceDirectory rev-parse refs/remotes/origin/devcraft-approved-main
-if ($LASTEXITCODE -ne 0 -or $head -cne $upstream -or (git -C $script:WorkspaceDirectory status --porcelain)) {
+$upstreamStatus = $LASTEXITCODE
+$workingTree = git -C $script:WorkspaceDirectory status --porcelain
+$workingTreeStatus = $LASTEXITCODE
+if ($headStatus -ne 0 -or $upstreamStatus -ne 0 -or $workingTreeStatus -ne 0 -or $head -cne $upstream -or $workingTree) {
     throw 'Start from a clean release-authoring checkout at current central main.'
 }
 if ((Test-Path -LiteralPath $CandidateDirectory) -and (Get-ChildItem -LiteralPath $CandidateDirectory -Force)) {
