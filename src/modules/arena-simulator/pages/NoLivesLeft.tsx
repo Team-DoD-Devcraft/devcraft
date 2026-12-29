@@ -35,7 +35,7 @@ export function NoLivesLeft() {
       tone="bad"
       icon={HeartCrackIcon}
       title="No Lives Left"
-      subtitle={`You have used all ${MAX_LIVES} lives. This attempt has ended.`}
+      subtitle="You have used all three attempts for this challenge. You can continue practising, but this challenge is no longer eligible for XP rewards."
     >
       {actionError && (
         <p role="alert" className="rounded-xl border border-bad-200 bg-bad-50 px-4 py-3 text-sm text-bad-700">

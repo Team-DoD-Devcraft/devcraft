@@ -168,6 +168,48 @@ describe('Arena authentication', () => {
       new Headers(init.headers).get('authorization') === 'Bearer ' + alice)).toBe(true);
   });
 
+  it('restores an active session without waiting for optional reward-state hydration', async () => {
+    const alice = token('alice');
+    const reward = pendingResponse();
+    const network = mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/sessions/reward-states')) return reward.promise;
+      if (path.endsWith('/sessions/active')) return Response.json(session());
+    });
+    setAccessToken(alice);
+    const { result } = renderArena();
+
+    await waitFor(() => expect(result.current.hydrating).toBe(false));
+    expect(result.current.attempt?.sessionId).toBe('session-a');
+    expect(network.mock.calls.some(([url]) => String(url).endsWith('/sessions/reward-states'))).toBe(true);
+
+    await act(async () => {
+      reward.resolve(Response.json({ items: [] }));
+    });
+  });
+
+  it('keeps an earlier successful reward response when a newer optional refresh fails', async () => {
+    const alice = token('alice');
+    const firstReward = pendingResponse();
+    let rewardCalls = 0;
+    mockBackend({ [alice]: 'alice' }, ({ path }) => {
+      if (path.endsWith('/sessions/reward-states')) {
+        rewardCalls += 1;
+        return rewardCalls === 1
+          ? firstReward.promise
+          : Response.json({ error: 'temporary failure' }, { status: 503 });
+      }
+    });
+    setAccessToken(alice);
+    const { result } = renderArena();
+    await waitFor(() => expect(result.current.hydrating).toBe(false));
+
+    await act(async () => { await result.current.refreshProgress(); });
+    await act(async () => {
+      firstReward.resolve(Response.json({ items: [{ challengeSlug: 'counter', challengeId: 'counter-id', rewardStatus: 'available', remainingLives: 2, claimedAt: null, exhaustedAt: null }] }));
+    });
+    await waitFor(() => expect(result.current.rewardStates.counter?.remainingLives).toBe(2));
+  });
+
   it('stays signed out without a token and reacts to a central sign-in', async () => {
     const alice = token('alice');
     const network = mockBackend({ [alice]: 'alice' });
@@ -968,4 +1010,424 @@ it('distinguishes failed progress from zero and permits retry', async () => {
   failed = false;
   act(() => retry.click());
   expect(await screen.findByText(/0 XP, Level 2/)).toBeTruthy();
+});
+
+it('displays ChallengeReady exhausted and claimed reward notices and Practice Mode completion message', async () => {
+  const { ChallengeReady } = await import('../pages/ChallengeReady');
+  const { ChallengeComplete } = await import('../pages/ChallengeComplete');
+  const { Route, Routes } = await import('react-router-dom');
+  const alice = token('alice');
+  mockBackend({ [alice]: 'alice' }, ({ path }) => {
+    if (path.endsWith('/me/progress')) return Response.json(progress('alice', 320));
+    if (path.endsWith('/sessions/reward-states')) {
+      return Response.json({
+        items: [
+          {
+            challengeId: 'counter-id',
+            challengeSlug: 'counter',
+            rewardStatus: 'exhausted',
+            remainingLives: 0,
+            claimedAt: null,
+            exhaustedAt: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+      });
+    }
+    if (path.endsWith('/sessions') || path.endsWith('/sessions/session-a/attempts')) {
+      if (path.endsWith('/sessions')) {
+        return Response.json(session({ practiceMode: true, rewardEligible: false }), { status: 201 });
+      }
+      return Response.json({
+        duplicate: false,
+        session: session({ status: 'completed', practiceMode: true, rewardEligible: false, xpAwarded: 0 }),
+        attempt: {
+          id: 'att-1',
+          sessionId: 'session-a',
+          attemptNo: 1,
+          submittedAt: new Date().toISOString(),
+          receiptRemainingSeconds: 45,
+          receiptLivesRemaining: 3,
+          evaluationStatus: 'passed',
+          feedback: { summary: 'All passed', passedTests: 1, totalTests: 1, failedTests: [], diagnostics: { terminalLogs: [], browserLogs: [], compilerErrors: [] } },
+          executionTimeMs: 10,
+          queueTimeMs: 1,
+          memoryBytes: 1024,
+        },
+        xpAward: {
+          xpEventId: null,
+          amount: 0,
+          baseXP: 0,
+          timeBonus: 0,
+          livesBonus: 0,
+          newlyGrantedBadges: [],
+          practiceMode: true,
+          rewardStatus: 'exhausted',
+        },
+        serverTime: new Date().toISOString(),
+      }, { status: 201 });
+    }
+  });
+  setAccessToken(alice);
+  render(
+    <MemoryRouter initialEntries={['/arena/counter']}>
+      <ArenaProvider>
+        <Routes>
+          <Route path="/arena/:challengeId" element={<><ChallengeReady /><PracticeFlowBridge /></>} />
+          <Route path="/arena/:challengeId/session" element={<PracticeFlowBridge />} />
+          <Route path="/arena/:challengeId/complete" element={<ChallengeComplete />} />
+        </Routes>
+      </ArenaProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByText(
+    'You have used all three attempts for this challenge. You can continue practising, but this challenge is no longer eligible for XP rewards.',
+  );
+
+  // Start mocked practice session, submit fix, and verify Practice Mode completion
+  function PracticeFlowBridge() {
+    const { attempt, lastRun, submitFix } = useArena();
+    return (
+      <>
+        {attempt?.status === 'running' && !lastRun && (
+          <button type="button" onClick={() => void submitFix()}>
+            Submit practice fix
+          </button>
+        )}
+        {lastRun && <ChallengeComplete />}
+      </>
+    );
+  }
+  const startBtn = screen.getByRole('button', { name: /Start/i });
+  await act(async () => {
+    startBtn.click();
+  });
+  const submitPracticeBtn = await screen.findByRole('button', { name: 'Submit practice fix' });
+  await act(async () => {
+    submitPracticeBtn.click();
+  });
+  // ChallengeComplete is rendered by PracticeFlowBridge once lastRun settles
+  expect(await screen.findByRole('heading', { name: /Challenge Completed/i })).toBeTruthy();
+  expect(screen.getByText('Practice Mode (0 XP)')).toBeTruthy();
+  expect(
+    screen.getByText('Challenge completed successfully! No additional XP was awarded because this challenge is no longer eligible for rewards.'),
+  ).toBeTruthy();
+  expect(screen.queryByText(/^\+\d+ XP$/)).toBeNull();
+});
+
+it('displays claimed notice, completes Practice Mode with 0 XP explanation, and reconciles reward state safely', async () => {
+  const { ChallengeReady } = await import('../pages/ChallengeReady');
+  const { ChallengeComplete } = await import('../pages/ChallengeComplete');
+  const { Route, Routes } = await import('react-router-dom');
+  const alice = token('alice');
+  let rewardStatus: 'available' | 'claimed' = 'claimed';
+  const remainingLives = 0;
+
+  const network = mockBackend({ [alice]: 'alice' }, ({ path }) => {
+    if (path.endsWith('/me/progress')) return Response.json(progress('alice', 320));
+    if (path.endsWith('/sessions/reward-states')) {
+      return Response.json({
+        items: [
+          {
+            challengeId: 'counter-id',
+            challengeSlug: 'counter',
+            rewardStatus,
+            remainingLives,
+            claimedAt: '2026-12-20T00:00:00.000Z',
+            exhaustedAt: null,
+          },
+        ],
+      });
+    }
+    if (path.endsWith('/sessions')) {
+      return Response.json(session({ practiceMode: true, rewardEligible: false }), { status: 201 });
+    }
+    if (path.endsWith('/sessions/session-a/attempts')) {
+      return Response.json({
+        duplicate: false,
+        session: session({ status: 'completed', practiceMode: true, rewardEligible: false, xpAwarded: 0 }),
+        attempt: {
+          id: 'att-practice-1',
+          sessionId: 'session-a',
+          attemptNo: 1,
+          submittedAt: new Date().toISOString(),
+          receiptRemainingSeconds: 45,
+          receiptLivesRemaining: 3,
+          evaluationStatus: 'passed',
+          feedback: { summary: 'All passed', passedTests: 1, totalTests: 1, failedTests: [], diagnostics: { terminalLogs: [], browserLogs: [], compilerErrors: [] } },
+          executionTimeMs: 10,
+          queueTimeMs: 1,
+          memoryBytes: 1024,
+        },
+        xpAward: {
+          xpEventId: null,
+          amount: 0,
+          baseXP: 0,
+          timeBonus: 0,
+          livesBonus: 0,
+          newlyGrantedBadges: [],
+          practiceMode: true,
+          rewardStatus: 'claimed',
+        },
+        serverTime: new Date().toISOString(),
+      }, { status: 201 });
+    }
+  });
+  setAccessToken(alice);
+
+  const readyView = render(
+    <MemoryRouter initialEntries={['/arena/counter']}>
+      <ArenaProvider>
+        <Routes>
+          <Route path="/arena/:challengeId" element={<ChallengeReady />} />
+          <Route path="/arena/:challengeId/complete" element={<ChallengeComplete />} />
+        </Routes>
+      </ArenaProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByText(
+    'You have already earned the XP reward for this challenge. You can replay it for practice, but no additional XP will be awarded.',
+  );
+  readyView.unmount();
+
+  // Exercise practice session -> submitFix -> ChallengeComplete via useArena
+  rewardStatus = 'claimed';
+  const { result } = renderHook(() => useArena(), {
+    wrapper: ({ children }) => <ArenaProvider>{children}</ArenaProvider>,
+  });
+  await waitFor(() => expect(result.current.hydrating).toBe(false));
+  await act(async () => {
+    await result.current.startAttempt('counter');
+  });
+  await act(async () => {
+    await result.current.submitFix();
+  });
+  expect(result.current.lastRun?.practiceMode).toBe(true);
+  expect(result.current.lastRun?.xpEarned).toBe(0);
+  expect(network.mock.calls.some(([url]) => url.endsWith('/sessions/session-a/attempts'))).toBe(true);
+
+  function PracticeCompleteHarness() {
+    const arena = useArena();
+    if (arena.hydrating || arena.challenges.length === 0) return <p>Loading…</p>;
+    return (
+      <div>
+        <button
+          onClick={async () => {
+            await arena.startAttempt('counter');
+            await arena.submitFix();
+          }}
+        >
+          Run practice win
+        </button>
+        {arena.lastRun && <ChallengeComplete />}
+      </div>
+    );
+  }
+  render(
+    <MemoryRouter initialEntries={['/arena/counter/complete']}>
+      <ArenaProvider>
+        <Routes>
+          <Route path="/arena/:challengeId/complete" element={<PracticeCompleteHarness />} />
+        </Routes>
+      </ArenaProvider>
+    </MemoryRouter>,
+  );
+  const runBtn = await screen.findByRole('button', { name: 'Run practice win' });
+  await act(async () => {
+    runBtn.click();
+  });
+  await screen.findByText('Practice Mode (0 XP)');
+  expect(
+    screen.getByText('Challenge completed successfully! No additional XP was awarded because this challenge is no longer eligible for rewards.'),
+  ).toBeTruthy();
+  expect(screen.queryByText(/^\+\d+ XP$/)).toBeNull();
+});
+
+it('reconciles reward state on life-consuming failures and socket updates, preserves on infra_error, releases controls while reward lookup is pending, and never clears auth on optional reward-states 401/404', async () => {
+  const alice = token('alice');
+  let rewardMode: '200' | '401' | '404' | 'slow' = '401';
+  let slowRewardDeferred = pendingResponse();
+  let remainingLives = 3;
+  let nextAttemptVerdict: 'failed_assertion' | 'infra_error' = 'failed_assertion';
+
+  mockBackend({ [alice]: 'alice' }, ({ path }) => {
+    if (path.endsWith('/me/progress')) return Response.json(progress('alice', 0));
+    if (path.endsWith('/sessions/reward-states')) {
+      if (rewardMode === '401') return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      if (rewardMode === '404') return Response.json({ error: 'Not found' }, { status: 404 });
+      if (rewardMode === 'slow') return slowRewardDeferred.promise;
+      return Response.json({
+        items: [
+          {
+            challengeId: 'counter-id',
+            challengeSlug: 'counter',
+            rewardStatus: remainingLives > 0 ? 'available' : 'exhausted',
+            remainingLives,
+            claimedAt: null,
+            exhaustedAt: remainingLives > 0 ? null : new Date().toISOString(),
+          },
+        ],
+      });
+    }
+    if (path.endsWith('/sessions')) {
+      return Response.json(session({ livesRemaining: remainingLives, practiceMode: false, rewardEligible: true }), { status: 201 });
+    }
+    if (path.endsWith('/sessions/session-a')) {
+      return Response.json(session({ status: 'active', livesRemaining: remainingLives, stateVersion: 2 }));
+    }
+    if (path.endsWith('/sessions/session-a/attempts')) {
+      if (nextAttemptVerdict === 'infra_error') {
+        return Response.json({
+          duplicate: false,
+          session: session({ status: 'active', livesRemaining: remainingLives, stateVersion: 3 }),
+          attempt: {
+            id: 'att-infra',
+            sessionId: 'session-a',
+            attemptNo: 2,
+            submittedAt: new Date().toISOString(),
+            receiptRemainingSeconds: 40,
+            receiptLivesRemaining: remainingLives,
+            evaluationStatus: 'infra_error',
+            feedback: { summary: 'Evaluator unavailable', passedTests: 0, totalTests: 1, failedTests: [], diagnostics: { terminalLogs: [], browserLogs: [], compilerErrors: [] } },
+            executionTimeMs: 0,
+            queueTimeMs: 0,
+            memoryBytes: 0,
+          },
+          serverTime: new Date().toISOString(),
+        }, { status: 201 });
+      }
+      remainingLives = 2;
+      return Response.json({
+        duplicate: false,
+        session: session({ status: 'active', livesRemaining: 2, stateVersion: 2 }),
+        attempt: {
+          id: 'att-fail',
+          sessionId: 'session-a',
+          attemptNo: 1,
+          submittedAt: new Date().toISOString(),
+          receiptRemainingSeconds: 50,
+          receiptLivesRemaining: 3,
+          evaluationStatus: 'failed_assertion',
+          feedback: { summary: '0/1 passed', passedTests: 0, totalTests: 1, failedTests: [], diagnostics: { terminalLogs: [], browserLogs: [], compilerErrors: [] } },
+          executionTimeMs: 10,
+          queueTimeMs: 1,
+          memoryBytes: 1024,
+        },
+        serverTime: new Date().toISOString(),
+      }, { status: 201 });
+    }
+  });
+
+  setAccessToken(alice);
+  const { result } = renderHook(() => useArena(), {
+    wrapper: ({ children }) => <ArenaProvider>{children}</ArenaProvider>,
+  });
+  await waitFor(() => expect(result.current.hydrating).toBe(false));
+
+  // Optional reward-states 401 must NOT clear shared Central Auth token
+  expect(getAccessToken()).toBe(alice);
+  expect(result.current.authRequired).toBe(false);
+
+  // 404 also preserves auth
+  rewardMode = '404';
+  await act(async () => { await result.current.refreshProgress(); });
+  expect(getAccessToken()).toBe(alice);
+
+  // Start session and fail once with a slow reward-states lookup -> submitting releases immediately
+  rewardMode = 'slow';
+  slowRewardDeferred = pendingResponse();
+  await act(async () => { await result.current.startAttempt('counter'); });
+  await act(async () => { await result.current.submitFix(); });
+  expect(result.current.submitting).toBe(false);
+  expect(result.current.lastAttempt?.evaluationStatus).toBe('failed_assertion');
+
+  await act(async () => {
+    slowRewardDeferred.resolve(
+      Response.json({
+        items: [
+          {
+            challengeId: 'counter-id',
+            challengeSlug: 'counter',
+            rewardStatus: 'available',
+            remainingLives: 2,
+            claimedAt: null,
+            exhaustedAt: null,
+          },
+        ],
+      }),
+    );
+  });
+  await waitFor(() => expect(result.current.rewardStates.counter?.remainingLives).toBe(2));
+
+  // Resume session to running and submit infra_error -> evaluator reached, lives unchanged
+  rewardMode = '200';
+  await act(async () => { await result.current.resumeAttempt(); });
+  expect(result.current.attempt?.status).toBe('running');
+  nextAttemptVerdict = 'infra_error';
+  await act(async () => { await result.current.submitFix(); });
+  expect(result.current.lastAttempt?.evaluationStatus).toBe('infra_error');
+  expect(result.current.rewardStates.counter?.remainingLives).toBe(2);
+
+  // Socket session.updated with reduced lives reconciles rewardState
+  remainingLives = 1;
+  const sessionSocket = sockets[sockets.length - 1];
+  act(() => {
+    sessionSocket.receive('session.updated', {
+      sessionId: 'session-a',
+      version: 4,
+      status: 'active',
+      livesRemaining: 1,
+      serverTime: new Date().toISOString(),
+    });
+  });
+  await waitFor(() => expect(result.current.rewardStates.counter?.remainingLives).toBe(1));
+});
+
+it('displays custom Central Auth username anuMax in Leaderboard snapshot position and MyXpRank without email-prefix fallback', async () => {
+  const { MyXpRank } = await import('../pages/MyXpRank');
+  const anu = token('anu-sub');
+  mockBackend({ [anu]: 'anu-sub' }, ({ path }) => {
+    if (path.endsWith('/me/progress')) return Response.json(progress('anu-sub', 0));
+    if (path.endsWith('/global')) return Response.json({ ...board(), you: null });
+  });
+  setAccessToken(anu);
+  saveStoredUser({
+    subject: 'anu-sub',
+    firstName: 'Anushka',
+    fullName: 'Anushka Madhushan',
+    email: 'anushka2official@gmail.com',
+    username: 'anuMax',
+    initials: 'AM',
+    role: 'student',
+    roles: ['student'],
+  });
+
+  const lbView = renderLeaderboard();
+  await screen.findByText('anuMax (You)');
+  expect(screen.queryByText(/anushka2official/)).toBeNull();
+  lbView.unmount();
+
+  render(
+    <MemoryRouter>
+      <ArenaProvider>
+        <MyXpRank />
+      </ArenaProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByText('@anuMax');
+  expect(screen.queryByText(/anushka2official/)).toBeNull();
+
+  // Legacy response without username falls back to fullName and does not render @Learner
+  saveStoredUser({
+    subject: 'anu-sub',
+    firstName: 'Anushka',
+    fullName: 'Anushka Madhushan',
+    email: 'anushka2official@gmail.com',
+    username: '',
+    initials: 'AM',
+    role: 'student',
+    roles: ['student'],
+  });
+  await screen.findByText('Anushka Madhushan');
+  expect(screen.queryByText(/@Learner/)).toBeNull();
+  expect(screen.queryByText(/@Anushka/)).toBeNull();
 });

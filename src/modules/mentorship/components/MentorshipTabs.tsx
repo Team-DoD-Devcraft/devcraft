@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { getStoredUser } from '../../../utils/auth';
+import { getStoredUser, userHasRole } from '../../../utils/auth';
 
 const studentTabs = [
   { label: 'Overview', to: '/mentorship', end: true },
@@ -19,9 +19,7 @@ const mentorTabs = [
 ];
 
 function readIsMentor(): boolean {
-  const user = getStoredUser();
-  if (user?.role) return user.role === 'mentor';
-  return localStorage.getItem('devcraft_preview_role') === 'mentor';
+  return userHasRole(getStoredUser(), 'mentor');
 }
 
 export function MentorshipTabs() {

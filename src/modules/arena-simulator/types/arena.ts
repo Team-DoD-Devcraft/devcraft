@@ -70,10 +70,27 @@ export interface AttemptFeedback {
   diagnostics: EvaluationDiagnostics;
 }
 
+export type RewardStatus = 'available' | 'claimed' | 'exhausted';
+
+export interface ChallengeRewardStateDTO {
+  challengeId: string;
+  challengeSlug: string;
+  rewardStatus: RewardStatus;
+  remainingLives: number;
+  claimedAt: string | null;
+  exhaustedAt: string | null;
+}
+
+export interface RewardStateListDTO {
+  items: ChallengeRewardStateDTO[];
+}
+
 export interface Attempt {
   sessionId: string;
   challengeId: string;
   livesLeft: number;
+  practiceMode?: boolean;
+  rewardEligible?: boolean;
   startedAt: number;
   deadline: number;
   code: string;
@@ -90,6 +107,8 @@ export interface CompletedRun {
   baseXP?: number;
   timeBonus?: number;
   livesBonus?: number;
+  practiceMode?: boolean;
+  rewardStatus?: RewardStatus;
   timeTakenMs: number;
   livesLeft: number;
   newlyGrantedBadges?: string[];
@@ -98,6 +117,7 @@ export interface CompletedRun {
 export interface Profile {
   firstName: string;
   fullName: string;
+  username: string;
   initials: string;
   subject: string | null;
   totalXp: number;
@@ -144,6 +164,8 @@ export interface SessionDTO {
   revisionNumber: number;
   status: 'active' | 'pending_evaluation' | 'completed' | 'no_lives' | 'expired' | 'surrendered';
   livesRemaining: number;
+  practiceMode?: boolean;
+  rewardEligible?: boolean;
   timeLimitSeconds: number;
   baseXP: number;
   startedAt: string;
@@ -175,12 +197,14 @@ export interface SessionStartResponseDTO extends SessionDTO {
 }
 
 export interface XpAwardBreakdownDTO {
-  xpEventId: string;
+  xpEventId: string | null;
   amount: number;
   baseXP: number;
   timeBonus: number;
   livesBonus: number;
   newlyGrantedBadges: string[];
+  practiceMode?: boolean;
+  rewardStatus?: RewardStatus;
 }
 
 export interface SubmitAttemptResponseDTO {

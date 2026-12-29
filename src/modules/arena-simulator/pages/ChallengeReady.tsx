@@ -17,7 +17,7 @@ const steps = [
 
 export function ChallengeReady() {
   const challenge = useChallenge();
-  const { startAttempt, challengesLoading, hydrating, actionError, clearActionError, attempt } = useArena();
+  const { startAttempt, challengesLoading, hydrating, actionError, clearActionError, attempt, rewardStates } = useArena();
   const navigate = useNavigate();
   const [starting, setStarting] = useState(false);
 
@@ -46,6 +46,7 @@ export function ChallengeReady() {
     { icon: StarIcon, tone: 'bg-warn-50 text-warn-500', title: `${challenge.xp} base XP`, text: `Earn ${challenge.xp} base XP plus remaining time & life bonuses.` },
   ];
 
+  const rewardState = rewardStates[challenge.id];
   const hasActiveOther =
     attempt &&
     attempt.challengeId !== challenge.id &&
@@ -90,6 +91,24 @@ export function ChallengeReady() {
           {(actionError || hasActiveOther) && (
             <div role="alert" className="mt-5 rounded-xl border border-bad-200 bg-bad-50 px-4 py-3 text-sm text-bad-700">
               {actionError ?? `You already have an active session on ${attempt?.challengeId}. Finish or surrender it first.`}
+            </div>
+          )}
+
+          {rewardState?.rewardStatus === 'exhausted' && (
+            <div className="mt-5 rounded-xl border border-warn-200 bg-warn-50 px-4 py-3 text-sm text-ink">
+              You have used all three attempts for this challenge. You can continue practising, but this challenge is no longer eligible for XP rewards.
+            </div>
+          )}
+
+          {rewardState?.rewardStatus === 'claimed' && (
+            <div className="mt-5 rounded-xl border border-brand-200 bg-brand-50 px-4 py-3 text-sm text-ink">
+              You have already earned the XP reward for this challenge. You can replay it for practice, but no additional XP will be awarded.
+            </div>
+          )}
+
+          {rewardState?.rewardStatus === 'available' && rewardState.remainingLives < MAX_LIVES && (
+            <div className="mt-5 rounded-xl border border-warn-200 bg-warn-50 px-4 py-3 text-sm text-ink">
+              {rewardState.remainingLives} of {MAX_LIVES} reward attempts remaining for this challenge.
             </div>
           )}
 
