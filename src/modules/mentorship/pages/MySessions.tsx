@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ExternalLinkIcon, VideoIcon } from 'lucide-react';
 import {
   cancelSession,
   getSessions,
@@ -31,7 +32,7 @@ export function MySessions() {
     setCancellingId(sessionId);
     setError('');
     try {
-      const data = await cancelSession(sessionId);
+      const data = await cancelSession(sessionId, 'student');
       setSessions((prev) =>
         prev
           .map((item) => (item.id === sessionId ? data.session : item))
@@ -149,13 +150,20 @@ export function MySessions() {
                     )}
                   </div>
 
-                  <span
-                    className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${
-                      statusStyles[session.status]
-                    }`}
-                  >
-                    {session.status}
-                  </span>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span
+                      className={`rounded-full px-3 py-1 text-xs font-medium ${
+                        statusStyles[session.status]
+                      }`}
+                    >
+                      {session.status}
+                    </span>
+                    {session.status === 'Cancelled' && (
+                      <span className="text-[11px] font-medium text-red-600">
+                        {session.cancellationReason || 'Cancelled'}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <dl className="mt-5 grid grid-cols-2 gap-4 border-t border-line pt-4 text-sm">
@@ -167,7 +175,16 @@ export function MySessions() {
                   <div>
                     <dt className="font-medium text-ink">Time</dt>
                     <dd className="mt-1 text-muted">
-                      {session.time} (Sri Lanka)
+                      {session.exactStartTime ? (
+                        <>
+                          <span className="font-semibold text-emerald-700">
+                            Starts at {session.exactStartTime}
+                          </span>{' '}
+                          <span className="text-xs">({session.time})</span>
+                        </>
+                      ) : (
+                        `${session.time} (Sri Lanka)`
+                      )}
                     </dd>
                   </div>
 
@@ -192,7 +209,31 @@ export function MySessions() {
                 </dl>
 
                 {session.status === 'Upcoming' && (
-                  <div className="mt-5 flex items-center justify-end">
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                    {session.meetingLink ? (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <a
+                          href={session.meetingLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          <VideoIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                          Join Online Session
+                          <ExternalLinkIcon className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                        {session.exactStartTime && (
+                          <span className="rounded-lg bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+                            Starts at {session.exactStartTime}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted">
+                        Meeting link and exact start time will appear here once your mentor adds them.
+                      </span>
+                    )}
+
                     <button
                       type="button"
                       disabled={cancellingId === session.id}

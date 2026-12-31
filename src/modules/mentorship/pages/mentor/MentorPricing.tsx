@@ -1,50 +1,30 @@
 import { useEffect, useState } from 'react';
 import { Pencil, Plus, Trash2, X } from 'lucide-react';
-import { updateMentorProfile } from '../../services/mentorshipApi';
+import {
+  updateMentorProfile,
+  type MentorServiceItem,
+} from '../../services/mentorshipApi';
 import { useMentorProfile } from './useMentorProfile';
 
-interface ServiceItem {
-  id: string;
-  name: string;
-  description: string;
-  durationMin: number;
-  priceLkr: number;
-  isPrimary?: boolean;
-}
-
-const DEFAULT_SERVICES = (durationMin: number, fee: number): ServiceItem[] => [
+const DEFAULT_SERVICES = (durationMin: number, fee: number): MentorServiceItem[] => [
   {
     id: 'primary-1on1',
     name: '1:1 Mentoring',
     description: 'Personal guidance and problem solving',
     durationMin: durationMin || 60,
-    priceLkr: fee || 2500,
+    priceLkr: fee ?? 2500,
     isPrimary: true,
-  },
-  {
-    id: 'quick-consult',
-    name: 'Quick Consultation',
-    description: 'Short doubt clearing or code help',
-    durationMin: 30,
-    priceLkr: 1500,
-  },
-  {
-    id: 'project-review',
-    name: 'Project Review',
-    description: 'Review and feedback on your project',
-    durationMin: 45,
-    priceLkr: 2000,
   },
 ];
 
 export function MentorPricing() {
   const { mentor, setMentor, loading, error } = useMentorProfile();
-  const [services, setServices] = useState<ServiceItem[]>([]);
+  const [services, setServices] = useState<MentorServiceItem[]>([]);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [editingService, setEditingService] = useState<ServiceItem | null>(null);
+  const [editingService, setEditingService] = useState<MentorServiceItem | null>(null);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [durationMin, setDurationMin] = useState(60);
@@ -52,38 +32,34 @@ export function MentorPricing() {
 
   useEffect(() => {
     if (!mentor) return;
-    const storageKey = `devcraft_mentor_services_${mentor.id}`;
-    try {
-      const raw = localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as ServiceItem[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setServices(
-            parsed.map((item) =>
-              item.isPrimary
-                ? {
-                    ...item,
-                    durationMin: mentor.durationMin || item.durationMin,
-                    priceLkr: mentor.fee ?? item.priceLkr,
-                  }
-                : item,
-            ),
-          );
-          return;
-        }
-      }
-    } catch {
-      // Ignore invalid localStorage payload
+    if (Array.isArray(mentor.services) && mentor.services.length > 0) {
+      setServices(mentor.services);
+    } else {
+      setServices(DEFAULT_SERVICES(mentor.durationMin, mentor.fee));
     }
-    const defaults = DEFAULT_SERVICES(mentor.durationMin, mentor.fee);
-    setServices(defaults);
-    localStorage.setItem(storageKey, JSON.stringify(defaults));
   }, [mentor]);
 
-  const saveServicesList = (nextServices: ServiceItem[]) => {
-    setServices(nextServices);
-    if (mentor) {
-      localStorage.setItem(`devcraft_mentor_services_${mentor.id}`, JSON.stringify(nextServices));
+  const persistServices = async (
+    nextServices: MentorServiceItem[],
+    successMessage: string,
+  ) => {
+    if (!mentor) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const primary = nextServices[0];
+      const res = await updateMentorProfile(mentor.id, {
+        services: nextServices,
+        fee: primary ? primary.priceLkr : mentor.fee,
+        durationMin: primary ? primary.durationMin : mentor.durationMin,
+      });
+      setMentor(res.mentor);
+      setServices(res.mentor.services ?? nextServices);
+      setFeedback(successMessage);
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Failed to save pricing.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -96,7 +72,7 @@ export function MentorPricing() {
     setModalOpen(true);
   };
 
-  const openEditModal = (item: ServiceItem) => {
+  const openEditModal = (item: MentorServiceItem) => {
     setEditingService(item);
     setName(item.name);
     setDescription(item.description);
@@ -109,16 +85,11 @@ export function MentorPricing() {
     e.preventDefault();
     if (!mentor || !name.trim()) return;
 
-    setSaving(true);
-    setFeedback(null);
+    const cleanDuration = Number(durationMin) || 30;
+    const cleanPrice = Number(priceLkr) || 0;
 
-    try {
-      let nextServices: ServiceItem[];
-      const cleanDuration = Number(durationMin) || 30;
-      const cleanPrice = Number(priceLkr) || 0;
-
-      if (editingService) {
-        nextServices = services.map((item) =>
+    const nextServices: MentorServiceItem[] = editingService
+      ? services.map((item) =>
           item.id === editingService.id
             ? {
                 ...item,
@@ -128,49 +99,29 @@ export function MentorPricing() {
                 priceLkr: cleanPrice,
               }
             : item,
-        );
-
-        if (editingService.isPrimary || services[0]?.id === editingService.id) {
-          const res = await updateMentorProfile(mentor.id, {
-            fee: cleanPrice,
+        )
+      : [
+          ...services,
+          {
+            id: `svc-${Date.now()}`,
+            name: name.trim(),
+            description: description.trim() || 'Mentoring session',
             durationMin: cleanDuration,
-          });
-          setMentor(res.mentor);
-        }
-        setFeedback('Service pricing updated.');
-      } else {
-        const newItem: ServiceItem = {
-          id: `svc-${Date.now()}`,
-          name: name.trim(),
-          description: description.trim() || 'Mentoring session',
-          durationMin: cleanDuration,
-          priceLkr: cleanPrice,
-          isPrimary: services.length === 0,
-        };
-        nextServices = [...services, newItem];
-        if (newItem.isPrimary) {
-          const res = await updateMentorProfile(mentor.id, {
-            fee: cleanPrice,
-            durationMin: cleanDuration,
-          });
-          setMentor(res.mentor);
-        }
-        setFeedback('New service added.');
-      }
+            priceLkr: cleanPrice,
+            isPrimary: services.length === 0,
+          },
+        ];
 
-      saveServicesList(nextServices);
-      setModalOpen(false);
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Failed to save pricing.');
-    } finally {
-      setSaving(false);
-    }
+    setModalOpen(false);
+    await persistServices(
+      nextServices,
+      editingService ? 'Service pricing updated in MongoDB.' : 'New service saved to MongoDB.',
+    );
   };
 
-  const handleDeleteService = (id: string) => {
+  const handleDeleteService = async (id: string) => {
     const nextServices = services.filter((item) => item.id !== id);
-    saveServicesList(nextServices);
-    setFeedback('Service removed.');
+    await persistServices(nextServices, 'Service removed.');
   };
 
   if (loading) {
@@ -194,13 +145,16 @@ export function MentorPricing() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Pricing & Services</h1>
-          <p className="mt-1 text-sm text-slate-500">Set and update your session prices.</p>
+          <p className="mt-1 text-sm text-slate-500">
+            Set and update your session prices. Students can choose from these services when booking.
+          </p>
         </div>
 
         <button
           type="button"
           onClick={openAddModal}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700"
+          disabled={saving}
+          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-60"
         >
           <Plus className="h-4 w-4" />
           Add Service
@@ -249,16 +203,18 @@ export function MentorPricing() {
                         <button
                           type="button"
                           onClick={() => openEditModal(item)}
+                          disabled={saving}
                           title="Edit service"
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteService(item.id)}
+                          disabled={saving}
                           title="Delete service"
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 text-rose-600 transition hover:bg-rose-100"
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 text-rose-600 transition hover:bg-rose-100 disabled:opacity-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>

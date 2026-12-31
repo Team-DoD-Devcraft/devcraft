@@ -120,7 +120,7 @@ export function authenticated() {
   );
 }
 export function roleHome(role?: UserRole) {
-  if (role === "mentor") return "/mentor";
+  if (role === "mentor") return "/dashboard";
   if (role === "admin") return "/admin/central-auth/mentors";
   return role === "student" ? "/dashboard" : "/login";
 }

@@ -73,10 +73,11 @@ function buildCvFilename(applicant: { _id: string; fullName?: string; email?: st
 function applicantLabel(applicant: { fullName: string; email: string }): string {
   return `${applicant.fullName} (${applicant.email})`;
 }
-export function RoleRoute({ role }: { role: UserRole }) {
+export function RoleRoute({ role }: { role: UserRole | readonly UserRole[] }) {
   const user = useSyncExternalStore(subscribeStoredUser, getStoredUser);
   const roles = resolveUserRoles(user);
-  return user.subject && userHasRole(user, role)
+  const allowed = Array.isArray(role) ? role : [role];
+  return user.subject && allowed.some((r) => userHasRole(user, r))
     ? <Outlet key={user.subject} />
     : <Navigate replace to={roleHome(primaryUserRole(roles))} />;
 }

@@ -1,6 +1,18 @@
+import { getAccessToken } from '../../../utils/accessToken';
+import { restore } from '../../../utils/centralSession';
+
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL ||
   '/api/mentorship';
+
+export type MentorServiceItem = {
+  id: string;
+  name: string;
+  description: string;
+  durationMin: number;
+  priceLkr: number;
+  isPrimary?: boolean;
+};
 
 export type Mentor = {
   id: string;
@@ -12,6 +24,7 @@ export type Mentor = {
   durationMin: number;
   description: string;
   availabilitySlots?: string[];
+  services?: MentorServiceItem[];
 };
 
 export type SessionStatus = 'Upcoming' | 'Completed' | 'Cancelled';
@@ -21,6 +34,8 @@ export type Session = {
   mentorId: string;
   mentorName?: string;
   mentorRole?: string;
+  studentName?: string;
+  studentEmail?: string;
   topic: string;
   date: string;
   time: string;
@@ -29,6 +44,8 @@ export type Session = {
   fee: number;
   discountApplied: number;
   meetingLink?: string;
+  exactStartTime?: string;
+  cancellationReason?: string;
 };
 
 export type WalletSummary = {
@@ -62,6 +79,8 @@ export type Reward = {
   description: string;
   originalPrice: number;
   discountPct: number;
+  maxUses?: number;
+  remainingUses?: number;
 };
 
 export type UsedReward = {
@@ -131,7 +150,16 @@ async function request<T>(
   }
 
   const exec = (async (): Promise<T> => {
+    let token = getAccessToken();
+    if (!token) {
+      await restore().catch(() => false);
+      token = getAccessToken();
+    }
+
     const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     if (options?.body) {
       headers['Content-Type'] = 'application/json';
     }
@@ -202,6 +230,9 @@ export function bookMentor(payload: {
   date: string;
   time: string;
   topic: string;
+  serviceId?: string;
+  studentName?: string;
+  studentEmail?: string;
   applyDiscount?: boolean;
 }) {
   const params = new URLSearchParams({
@@ -210,6 +241,16 @@ export function bookMentor(payload: {
     time: payload.time,
     topic: payload.topic,
   });
+  if (payload.serviceId) {
+    params.set('serviceId', payload.serviceId);
+  }
+  if (payload.studentName) {
+    params.set('studentName', payload.studentName);
+  }
+  if (payload.studentEmail) {
+    params.set('studentEmail', payload.studentEmail);
+    params.set('userId', payload.studentEmail);
+  }
   if (payload.applyDiscount) {
     params.set('applyDiscount', 'true');
   }
@@ -298,14 +339,27 @@ export function sendAiQuery(
   }>(`/ai-query?${params.toString()}`, { dedupe: false });
 }
 
-export function getRewards() {
+export function getRewards(params?: {
+  userId?: string;
+  xp?: number;
+  rank?: number;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.userId) qs.set('userId', params.userId);
+  if (params?.xp !== undefined && Number.isFinite(params.xp)) {
+    qs.set('xp', String(params.xp));
+  }
+  if (params?.rank !== undefined && Number.isFinite(params.rank)) {
+    qs.set('rank', String(params.rank));
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return request<{
     xp: number;
     rank: number;
     tierDiscountPct?: number;
     availableRewards: Reward[];
     usedRewards: UsedReward[];
-  }>('/rewards');
+  }>(`/rewards${suffix}`, { dedupe: false });
 }
 
 export function getMentorAvailability(mentorId: string, date: string) {
@@ -320,9 +374,15 @@ export function getMentorAvailability(mentorId: string, date: string) {
   );
 }
 
-export function cancelSession(sessionId: string) {
+export function cancelSession(
+  sessionId: string,
+  cancelledBy?: 'student' | 'mentor' | 'expired',
+) {
+  const qs = cancelledBy
+    ? `?${new URLSearchParams({ cancelledBy }).toString()}`
+    : '';
   return request<{ message: string; session: Session }>(
-    `/sessions/${encodeURIComponent(sessionId)}/cancel`,
+    `/sessions/${encodeURIComponent(sessionId)}/cancel${qs}`,
     { dedupe: false },
   );
 }
@@ -350,6 +410,7 @@ export function updateMentorProfile(
     role?: string;
     description?: string;
     skills?: string[];
+    services?: MentorServiceItem[];
   },
 ) {
   const params = new URLSearchParams();
@@ -364,6 +425,9 @@ export function updateMentorProfile(
   if (payload.skills !== undefined) {
     params.set('skills', payload.skills.join(','));
   }
+  if (payload.services !== undefined) {
+    params.set('services', JSON.stringify(payload.services));
+  }
   return request<{ message: string; mentor: Mentor }>(
     `/mentors/${encodeURIComponent(mentorId)}/update?${params.toString()}`,
     { dedupe: false },
@@ -373,8 +437,12 @@ export function updateMentorProfile(
 export function updateSessionMeetingLink(
   sessionId: string,
   meetingLink: string,
+  exactStartTime?: string,
 ) {
   const params = new URLSearchParams({ meetingLink });
+  if (exactStartTime) {
+    params.set('exactStartTime', exactStartTime);
+  }
   return request<{ message: string; session: Session }>(
     `/sessions/${encodeURIComponent(sessionId)}/meeting-link?${params.toString()}`,
     { dedupe: false },

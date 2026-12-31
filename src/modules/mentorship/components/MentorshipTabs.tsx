@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { NavLink } from 'react-router-dom';
-import { getStoredUser, userHasRole } from '../../../utils/auth';
+import {
+  getActiveViewRole,
+  isDualStudentMentor,
+  setActiveViewRole,
+  subscribeActiveViewRole,
+} from '../../../utils/activeRole';
+import { getStoredUser } from '../../../utils/auth';
 
 const studentTabs = [
   { label: 'Overview', to: '/mentorship', end: true },
@@ -18,22 +24,20 @@ const mentorTabs = [
   { label: 'Pricing', to: '/mentorship/pricing', end: false },
 ];
 
-function isMentorOnlyUser(): boolean {
+function readRoleState() {
   const user = getStoredUser();
-  return userHasRole(user, 'mentor') && !userHasRole(user, 'student');
+  return {
+    isMentor: getActiveViewRole(user) === 'mentor',
+    isDualRole: isDualStudentMentor(user),
+  };
 }
 
 export function MentorshipTabs() {
-  const [isMentor, setIsMentor] = useState(isMentorOnlyUser);
+  const [{ isMentor, isDualRole }, setRoleState] = useState(readRoleState);
 
   useEffect(() => {
-    const syncRole = () => setIsMentor(isMentorOnlyUser());
-    window.addEventListener('devcraft_user_changed', syncRole);
-    window.addEventListener('storage', syncRole);
-    return () => {
-      window.removeEventListener('devcraft_user_changed', syncRole);
-      window.removeEventListener('storage', syncRole);
-    };
+    const syncRole = () => setRoleState(readRoleState());
+    return subscribeActiveViewRole(syncRole);
   }, []);
 
   const tabs = isMentor ? mentorTabs : studentTabs;
@@ -41,7 +45,7 @@ export function MentorshipTabs() {
   return (
     <nav
       aria-label="Mentorship navigation"
-      className="mb-6 overflow-x-auto rounded-2xl border border-line bg-white p-2 shadow-card"
+      className="mb-6 flex flex-wrap items-center justify-between gap-2 overflow-x-auto rounded-2xl border border-line bg-white p-2 shadow-card"
     >
       <div className="flex min-w-max gap-1">
         {tabs.map((tab) => (
@@ -63,6 +67,37 @@ export function MentorshipTabs() {
           </NavLink>
         ))}
       </div>
+
+      {isDualRole && (
+        <div
+          role="group"
+          aria-label="Switch Mentorship role view"
+          className="flex shrink-0 items-center gap-1 rounded-xl border border-line bg-canvas p-1"
+        >
+          <button
+            type="button"
+            onClick={() => setActiveViewRole('student')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              !isMentor
+                ? 'bg-white text-primary shadow-xs'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            Student View
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveViewRole('mentor')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+              isMentor
+                ? 'bg-white text-primary shadow-xs'
+                : 'text-muted hover:text-ink'
+            }`}
+          >
+            Mentor View
+          </button>
+        </div>
+      )}
     </nav>
   );
 }

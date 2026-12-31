@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
+import { getStoredUser } from '../../../utils/auth';
 import {
   bookMentor,
   getMentorAvailability,
@@ -18,9 +20,19 @@ export function BookSession() {
   const [mentor, setMentor] = useState<Mentor | null>(null);
   const [loading, setLoading] = useState(true);
   const [discountPct, setDiscountPct] = useState(0);
+  const [rewardUsesLeft, setRewardUsesLeft] = useState<{
+    remaining: number;
+    max: number;
+  } | null>(null);
 
   const [date, setDate] = useState('');
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
   const [time, setTime] = useState('');
+  const [selectedServiceId, setSelectedServiceId] = useState('');
   const [topic, setTopic] = useState('');
   const [applyDiscount, setApplyDiscount] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -71,7 +83,11 @@ export function BookSession() {
     let active = true;
     setLoading(true);
 
-    Promise.all([getMentorById(mentorId), getRewards()])
+    const currentUser = getStoredUser();
+    Promise.all([
+      getMentorById(mentorId),
+      getRewards({ userId: currentUser.email || 'default-user' }),
+    ])
       .then(([mentorData, rewardData]) => {
         if (!active) return;
         const found = mentorData.mentor ?? null;
@@ -79,8 +95,23 @@ export function BookSession() {
         if (found?.availabilitySlots) {
           setAllSlots(found.availabilitySlots);
         }
+        if (found?.services && found.services.length > 0) {
+          setSelectedServiceId(found.services[0].id);
+        }
         const topReward = rewardData.availableRewards[0];
-        setDiscountPct(topReward ? topReward.discountPct : 0);
+        const remaining = topReward
+          ? (topReward.remainingUses ?? topReward.maxUses ?? 3)
+          : 0;
+        if (topReward && remaining > 0) {
+          setDiscountPct(topReward.discountPct);
+          setRewardUsesLeft({
+            remaining,
+            max: topReward.maxUses ?? 3,
+          });
+        } else {
+          setDiscountPct(0);
+          setRewardUsesLeft(null);
+        }
       })
       .catch((err: Error) => {
         if (active) setError(err.message);
@@ -93,6 +124,44 @@ export function BookSession() {
       active = false;
     };
   }, [mentorId]);
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+function parseSlotDayAndTime(slot: string): {
+  dateStr: string | null;
+  day: string | null;
+  timeLabel: string;
+} {
+  const match = slot.match(/[,·|]/);
+  if (match && match.index !== undefined) {
+    const prefix = slot.slice(0, match.index).trim();
+    const rest = slot.slice(match.index + 1).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(prefix)) {
+      return {
+        dateStr: prefix,
+        day: null,
+        timeLabel: rest,
+      };
+    }
+    const matchedDay = WEEKDAYS.find((d) => d.toLowerCase() === prefix.toLowerCase()) ?? null;
+    if (matchedDay) {
+      return {
+        dateStr: null,
+        day: matchedDay,
+        timeLabel: rest,
+      };
+    }
+  }
+  return { dateStr: null, day: null, timeLabel: slot.trim() };
+}
+
+function toDateStr(d: Date): string {
+  return [
+    d.getFullYear(),
+    String(d.getMonth() + 1).padStart(2, '0'),
+    String(d.getDate()).padStart(2, '0'),
+  ].join('-');
+}
 
   const today = new Date();
   const minimumDate = [
@@ -133,11 +202,75 @@ export function BookSession() {
     );
   }
 
+  const parsedSlots = allSlots.map((slot) => ({
+    raw: slot,
+    ...parseSlotDayAndTime(slot),
+  }));
+  const availableDateStrs = Array.from(
+    new Set(parsedSlots.map((s) => s.dateStr).filter((d): d is string => Boolean(d))),
+  );
+  const availableDays = Array.from(
+    new Set(parsedSlots.map((s) => s.day).filter((d): d is string => Boolean(d))),
+  );
+  const hasExactDateSlots = availableDateStrs.length > 0;
+  const hasDaySpecificSlots = hasExactDateSlots || availableDays.length > 0;
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  const calendarYear = calendarMonth.getFullYear();
+  const calendarMonthIndex = calendarMonth.getMonth();
+  const firstDayOfMonth = new Date(calendarYear, calendarMonthIndex, 1).getDay();
+  const daysInMonth = new Date(calendarYear, calendarMonthIndex + 1, 0).getDate();
+  const calendarCells: Array<Date | null> = [
+    ...Array.from({ length: firstDayOfMonth }, () => null),
+    ...Array.from({ length: daysInMonth }, (_, i) => new Date(calendarYear, calendarMonthIndex, i + 1)),
+  ];
+
+  const isDateAvailable = (d: Date) => {
+    if (d < todayStart) return false;
+    if (!hasDaySpecificSlots) return true;
+    const dateValue = toDateStr(d);
+    if (availableDateStrs.includes(dateValue)) return true;
+    const dayName = WEEKDAYS[d.getDay()];
+    return availableDays.some((item) => item.toLowerCase() === dayName.toLowerCase());
+  };
+
+  const selectedDateDay = date
+    ? WEEKDAYS[new Date(`${date}T00:00:00`).getDay()]
+    : null;
+
+  const filteredSlots = hasDaySpecificSlots
+    ? date
+      ? parsedSlots.filter((s) => {
+          if (s.dateStr) return s.dateStr === date;
+          if (s.day && selectedDateDay) return s.day === selectedDateDay;
+          return !s.dateStr && !s.day;
+        })
+      : []
+    : parsedSlots;
+
+  const availableServices =
+    mentor.services && mentor.services.length > 0
+      ? mentor.services
+      : [
+          {
+            id: 'primary-1on1',
+            name: '1:1 Mentoring',
+            description: 'Personal guidance and problem solving',
+            durationMin: mentor.durationMin,
+            priceLkr: mentor.fee,
+          },
+        ];
+
+  const selectedService =
+    availableServices.find((s) => s.id === selectedServiceId) ?? availableServices[0];
+  const activeFee = selectedService.priceLkr;
+  const activeDuration = selectedService.durationMin;
+
   const discountAmount =
     applyDiscount && discountPct > 0
-      ? Math.round((mentor.fee * discountPct) / 100)
+      ? Math.round((activeFee * discountPct) / 100)
       : 0;
-  const finalFee = mentor.fee - discountAmount;
+  const finalFee = activeFee - discountAmount;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -147,11 +280,15 @@ export function BookSession() {
     setError('');
 
     try {
+      const currentUser = getStoredUser();
       const booked = await bookMentor({
         mentorId: mentor.id,
         date,
         time,
         topic: topic.trim(),
+        serviceId: selectedService.id,
+        studentName: currentUser.fullName || 'DevCraft Student',
+        studentEmail: currentUser.email || 'student@devcraft.io',
         applyDiscount: applyDiscount && discountPct > 0,
       });
 
@@ -159,7 +296,7 @@ export function BookSession() {
         type: 'mentor_booking',
         sessionId: booked.session.id,
         amount: booked.session.fee,
-        itemTitle: `1:1 Mentorship with ${mentor.name}`,
+        itemTitle: `${selectedService.name} with ${mentor.name}`,
       });
 
       if (payment.mode === 'payhere') {
@@ -203,7 +340,7 @@ export function BookSession() {
         </h2>
 
         <p className="mt-1 text-sm text-primary">
-          {mentor.role} · {mentor.durationMin} min · LKR {mentor.fee.toLocaleString('en-LK')}
+          {mentor.role} · {activeDuration} min · LKR {activeFee.toLocaleString('en-LK')}
         </p>
 
         <p className="mt-3 text-sm text-muted">
@@ -227,6 +364,39 @@ export function BookSession() {
         className="space-y-5 rounded-2xl border border-line bg-white p-6 shadow-card"
       >
         <div>
+          <label className="text-sm font-medium text-ink">
+            Select service / session type
+          </label>
+          <div className="mt-2 grid gap-2.5 sm:grid-cols-2">
+            {availableServices.map((svc) => {
+              const isSelected = svc.id === selectedService.id;
+              return (
+                <button
+                  key={svc.id}
+                  type="button"
+                  onClick={() => setSelectedServiceId(svc.id)}
+                  className={`rounded-xl border p-3.5 text-left transition ${
+                    isSelected
+                      ? 'border-primary bg-primary-soft/50 ring-2 ring-primary/20'
+                      : 'border-line bg-white hover:bg-canvas'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-ink">{svc.name}</span>
+                    <span className="text-xs font-bold text-primary">
+                      LKR {svc.priceLkr.toLocaleString('en-LK')}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-muted">
+                    {svc.durationMin} min{svc.description ? ` · ${svc.description}` : ''}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
           <label
             htmlFor="session-date"
             className="text-sm font-medium text-ink"
@@ -234,15 +404,107 @@ export function BookSession() {
             Preferred date
           </label>
 
-          <input
+          <button
             id="session-date"
-            type="date"
-            required
-            min={minimumDate}
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-            className={inputClass}
-          />
+            type="button"
+            onClick={() => setCalendarOpen((prev) => !prev)}
+            className={`${inputClass} flex items-center justify-between text-left`}
+          >
+            <span className={date ? 'text-ink' : 'text-muted'}>
+              {date
+                ? new Date(`${date}T00:00:00`).toLocaleDateString(undefined, {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  })
+                : hasExactDateSlots
+                  ? 'Choose an available date from calendar'
+                  : hasDaySpecificSlots
+                    ? `Choose from calendar (${availableDays.join(', ')})`
+                    : 'Choose a date from calendar'}
+            </span>
+            <CalendarIcon className="h-4 w-4 text-muted" />
+          </button>
+
+          {calendarOpen && (
+            <div className="mt-2 rounded-2xl border border-line bg-white p-4 shadow-card">
+              <div className="mb-3 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalendarMonth(new Date(calendarYear, calendarMonthIndex - 1, 1))
+                  }
+                  className="rounded-lg border border-line p-1.5 text-muted hover:bg-canvas hover:text-ink"
+                  aria-label="Previous month"
+                >
+                  <ChevronLeftIcon className="h-4 w-4" />
+                </button>
+                <span className="text-sm font-semibold text-ink">
+                  {calendarMonth.toLocaleDateString(undefined, {
+                    month: 'long',
+                    year: 'numeric',
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalendarMonth(new Date(calendarYear, calendarMonthIndex + 1, 1))
+                  }
+                  className="rounded-lg border border-line p-1.5 text-muted hover:bg-canvas hover:text-ink"
+                  aria-label="Next month"
+                >
+                  <ChevronRightIcon className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-muted">
+                {WEEKDAYS.map((day) => (
+                  <div key={day} className="py-1">
+                    {day}
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-1 grid grid-cols-7 gap-1">
+                {calendarCells.map((cellDate, idx) => {
+                  if (!cellDate) {
+                    return <div key={`empty-${idx}`} />;
+                  }
+                  const value = toDateStr(cellDate);
+                  const available = isDateAvailable(cellDate);
+                  const isSelected = date === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      disabled={!available}
+                      onClick={() => {
+                        setDate(value);
+                        setTime('');
+                        setCalendarOpen(false);
+                      }}
+                      className={`flex h-9 items-center justify-center rounded-lg text-xs font-medium transition ${
+                        isSelected
+                          ? 'bg-primary font-semibold text-white'
+                          : available
+                            ? 'bg-emerald-50 font-semibold text-emerald-700 hover:bg-emerald-100'
+                            : 'cursor-not-allowed text-slate-300'
+                      }`}
+                    >
+                      {cellDate.getDate()}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {hasDaySpecificSlots && (
+            <p className="mt-2 text-xs text-muted">
+              Only mentor&apos;s highlighted available dates can be selected.
+            </p>
+          )}
         </div>
 
         <div>
@@ -256,20 +518,28 @@ export function BookSession() {
           <select
             id="session-time"
             required
+            disabled={hasDaySpecificSlots && !date}
             value={time}
             onChange={(event) => setTime(event.target.value)}
             className={inputClass}
           >
-            <option value="">Select a time</option>
-            {allSlots.map((slot) => {
-              const isBooked = bookedTimes.includes(slot);
-              const [hourStr, minuteStr] = slot.split(':');
-              const hourNum = Number(hourStr);
-              const period = hourNum >= 12 ? 'PM' : 'AM';
-              const displayHour = hourNum % 12 || 12;
-              const label = `${displayHour}:${minuteStr} ${period}`;
+            <option value="">
+              {hasDaySpecificSlots && !date
+                ? 'Select a date first'
+                : 'Select a time'}
+            </option>
+            {filteredSlots.map(({ raw, timeLabel }) => {
+              const isBooked = bookedTimes.includes(raw);
+              let label = timeLabel;
+              if (/^\d{1,2}:\d{2}$/.test(timeLabel)) {
+                const [hourStr, minuteStr] = timeLabel.split(':');
+                const hourNum = Number(hourStr);
+                const period = hourNum >= 12 ? 'PM' : 'AM';
+                const displayHour = hourNum % 12 || 12;
+                label = `${displayHour}:${minuteStr} ${period}`;
+              }
               return (
-                <option key={slot} value={slot} disabled={isBooked}>
+                <option key={raw} value={raw} disabled={isBooked}>
                   {label}{isBooked ? ' (Booked)' : ''}
                 </option>
               );
@@ -316,9 +586,12 @@ export function BookSession() {
             <span>
               <span className="font-semibold text-ink">
                 Apply {discountPct}% Leaderboard Reward Discount
+                {rewardUsesLeft
+                  ? ` (${rewardUsesLeft.remaining} of ${rewardUsesLeft.max} sessions left)`
+                  : ''}
               </span>
               <span className="block text-xs text-muted">
-                Save LKR {Math.round((mentor.fee * discountPct) / 100).toLocaleString('en-LK')} on this session
+                Save LKR {Math.round((activeFee * discountPct) / 100).toLocaleString('en-LK')} on this session
               </span>
             </span>
           </label>
