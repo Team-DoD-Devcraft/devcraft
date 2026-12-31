@@ -1,3 +1,6 @@
+import { getAccessToken } from '../../../utils/accessToken';
+import { restore } from '../../../utils/centralSession';
+
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_URL ||
   (typeof window !== 'undefined' &&
@@ -150,7 +153,16 @@ async function request<T>(
   }
 
   const exec = (async (): Promise<T> => {
+    let token = getAccessToken();
+    if (!token) {
+      await restore().catch(() => false);
+      token = getAccessToken();
+    }
+
     const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
     if (options?.body) {
       headers['Content-Type'] = 'application/json';
     }

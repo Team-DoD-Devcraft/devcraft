@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { getStoredUser, userHasRole } from '../../utils/auth';
+import {
+  getActiveViewRole,
+  subscribeActiveViewRole,
+} from '../../utils/activeRole';
+import { getStoredUser } from '../../utils/auth';
 import { MentorshipTabs } from './components/MentorshipTabs';
 import { MyRewards } from './pages/MyRewards';
 import { CoinWallet } from './pages/CoinWallet';
@@ -15,7 +19,7 @@ import { MentorAvailability } from './pages/mentor/MentorAvailability';
 import { MentorPricing } from './pages/mentor/MentorPricing';
 
 function readIsMentor(): boolean {
-  return userHasRole(getStoredUser(), 'mentor');
+  return getActiveViewRole(getStoredUser()) === 'mentor';
 }
 
 export function MentorshipRoutes() {
@@ -23,12 +27,7 @@ export function MentorshipRoutes() {
 
   useEffect(() => {
     const syncRole = () => setIsMentor(readIsMentor());
-    window.addEventListener('devcraft_user_changed', syncRole);
-    window.addEventListener('storage', syncRole);
-    return () => {
-      window.removeEventListener('devcraft_user_changed', syncRole);
-      window.removeEventListener('storage', syncRole);
-    };
+    return subscribeActiveViewRole(syncRole);
   }, []);
 
   return (

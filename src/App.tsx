@@ -67,13 +67,15 @@ export function AppRoutes() {
           <Route element={<RoleRoute role="admin" />}><Route path="/admin/central-auth/mentors" element={<MentorAdmin />} /></Route>
           <Route element={<ArenaProvider><Outlet /></ArenaProvider>}>
           <Route element={<AppShell />}>
-            <Route element={<RoleRoute role="student" />}>
+            <Route element={<RoleRoute role={['student', 'mentor']} />}>
               <Route path="/dashboard" element={<LaunchpadDashboard />} />
               <Route path="/launchpad" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/mentorship/*" element={<MentorshipRoutes />} />
+            </Route>
+            <Route element={<RoleRoute role="student" />}>
               <Route path="/arena/*" element={<ArenaFeature />} />
               <Route path="/leaderboard/*" element={<ArenaFeature leaderboard />} />
               <Route path="/debug-arena" element={<Navigate to="/arena" replace />} />
-              <Route path="/mentorship/*" element={<MentorshipRoutes />} />
             </Route>
 
             {/* Feature 01: Guided Coding Workspace */}
